@@ -1,0 +1,166 @@
+import math
+import struct
+from pathlib import Path
+
+import pytest
+
+from config.loader import AppConfig, load_config
+from voice.protocol import (
+    FRAME_BYTES,
+    FRAME_MS,
+    FRAME_SAMPLES,
+    SAMPLE_RATE,
+    AudioCue,
+    ClientEvent,
+    ClientEventType,
+    OperatingMode,
+    ServerEventType,
+    SessionState,
+)
+from voice.session import VoiceSessionManager
+
+CONFIG_PATH = Path(__file__).resolve().parent.parent / "config" / "models.yaml"
+
+
+def make_sine_pcm_frame(freq_hz: float = 440.0) -> bytes:
+    """Generate a realistic 32 ms (512-sample) 16 kHz mono signed-16-bit LE PCM frame."""
+    samples = [
+        int(12000 * math.sin(2.0 * math.pi * freq_hz * i / SAMPLE_RATE))
+        for i in range(FRAME_SAMPLES)
+    ]
+    return struct.pack(f"<{FRAME_SAMPLES}h", *samples)
+
+
+@pytest.fixture
+def app_config() -> AppConfig:
+    return load_config(CONFIG_PATH)
+
+
+def test_protocol_constants() -> None:
+    assert SAMPLE_RATE == 16000
+    assert FRAME_MS == 32
+    assert FRAME_SAMPLES == 512
+    assert FRAME_BYTES == 1024
+
+
+def test_command_mode_full_lifecycle(app_config: AppConfig) -> None:
+    session = VoiceSessionManager(app_config)
+    assert session.state == SessionState.IDLE
+    assert session.mode == OperatingMode.COMMAND
+
+    # IDLE -> LISTENING via WAKE_TRIGGERED
+    events = session.handle_client_event(
+        ClientEvent(type=ClientEventType.WAKE_TRIGGERED, payload={"wake_word": "hey_jarvis"})
+    )
+    assert session.state == SessionState.LISTENING
+    assert [e.type for e in events] == [ServerEventType.STATE_CHANGED, ServerEventType.PLAY_CUE]
+    assert events[1].payload["cue"] == AudioCue.LISTENING
+
+    # Accept realistic 1,024-byte 16 kHz PCM frame
+    pcm = make_sine_pcm_frame()
+    assert len(pcm) == FRAME_BYTES
+    assert session.handle_audio_frame(pcm) == []
+    assert session.frames_received == 1
+
+    # LISTENING -> THINKING via END_OF_UTTERANCE
+    events = session.handle_client_event(ClientEvent(type=ClientEventType.END_OF_UTTERANCE))
+    assert session.state == SessionState.THINKING
+    assert [e.type for e in events] == [ServerEventType.STATE_CHANGED, ServerEventType.PLAY_CUE]
+    assert events[1].payload["cue"] == AudioCue.THINKING
+
+    # THINKING -> SPEAKING
+    events = session.start_speaking()
+    assert session.state == SessionState.SPEAKING
+    assert events[0].type == ServerEventType.STATE_CHANGED
+
+    # SPEAKING -> IDLE in COMMAND mode
+    events = session.finish_speaking()
+    assert session.state == SessionState.IDLE
+    assert events[0].payload["state"] == SessionState.IDLE
+
+
+def test_conversation_mode_returns_to_listening_and_barge_in_clears_audio(
+    app_config: AppConfig,
+) -> None:
+    session = VoiceSessionManager(app_config)
+
+    session.handle_client_event(
+        ClientEvent(
+            type=ClientEventType.SESSION_START,
+            payload={"mode": OperatingMode.CONVERSATION},
+        )
+    )
+    assert session.state == SessionState.LISTENING
+    assert session.mode == OperatingMode.CONVERSATION
+
+    session.handle_client_event(ClientEvent(type=ClientEventType.END_OF_UTTERANCE))
+    session.start_speaking()
+    assert session.state == SessionState.SPEAKING
+
+    # Barge-in during SPEAKING must emit CLEAR_AUDIO first and return to LISTENING
+    events = session.handle_client_event(ClientEvent(type=ClientEventType.BARGE_IN))
+    assert session.state == SessionState.LISTENING
+    assert events[0].type == ServerEventType.CLEAR_AUDIO
+    assert events[1].type == ServerEventType.STATE_CHANGED
+    assert events[1].payload["state"] == SessionState.LISTENING
+    assert events[2].type == ServerEventType.PLAY_CUE
+    assert events[2].payload["cue"] == AudioCue.LISTENING
+
+    # Normal completion in CONVERSATION mode stays in LISTENING
+    session.handle_client_event(ClientEvent(type=ClientEventType.END_OF_UTTERANCE))
+    session.start_speaking()
+    events = session.finish_speaking()
+    assert session.state == SessionState.LISTENING
+    assert events[0].payload["state"] == SessionState.LISTENING
+
+
+def test_set_voice_and_set_mode_validation(app_config: AppConfig) -> None:
+    session = VoiceSessionManager(app_config)
+    alt_voice_id = next(
+        vid for vid in app_config.tts.voices if vid != app_config.tts.default_voice
+    )
+
+    events = session.handle_client_event(
+        ClientEvent(type=ClientEventType.SET_VOICE, payload={"voice_id": alt_voice_id})
+    )
+    assert session.voice_id == alt_voice_id
+    assert events[0].type == ServerEventType.VOICE_CHANGED
+    assert events[0].payload["voice_id"] == alt_voice_id
+
+    with pytest.raises(ValueError, match="Unknown voice profile"):
+        session.handle_client_event(
+            ClientEvent(type=ClientEventType.SET_VOICE, payload={"voice_id": "invalid"})
+        )
+
+    events = session.handle_client_event(
+        ClientEvent(type=ClientEventType.SET_MODE, payload={"mode": "conversation"})
+    )
+    assert session.mode == OperatingMode.CONVERSATION
+    assert events[0].type == ServerEventType.MODE_CHANGED
+
+    with pytest.raises(ValueError, match="Invalid operating mode"):
+        session.handle_client_event(
+            ClientEvent(type=ClientEventType.SET_MODE, payload={"mode": "turbo"})
+        )
+
+
+def test_synthetic_pcm_and_invalid_transition_edge_cases(app_config: AppConfig) -> None:
+    session = VoiceSessionManager(app_config)
+
+    # Invalid transitions from IDLE
+    with pytest.raises(ValueError, match="END_OF_UTTERANCE"):
+        session.handle_client_event(ClientEvent(type=ClientEventType.END_OF_UTTERANCE))
+
+    with pytest.raises(ValueError, match="BARGE_IN"):
+        session.handle_client_event(ClientEvent(type=ClientEventType.BARGE_IN))
+
+    # Audio rejected while IDLE
+    with pytest.raises(ValueError, match="state"):
+        session.handle_audio_frame(b"\x00" * FRAME_BYTES)
+
+    session.handle_client_event(ClientEvent(type=ClientEventType.SESSION_START))
+
+    # Empty, short, and oversized PCM frames rejected
+    for bad_frame in (b"", b"\x00" * 640, b"\x00" * 2048):
+        with pytest.raises(ValueError, match="1024"):
+            session.handle_audio_frame(bad_frame)

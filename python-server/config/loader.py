@@ -1,0 +1,91 @@
+from pathlib import Path
+from typing import Literal
+
+import yaml
+from pydantic import BaseModel, Field, model_validator
+
+
+class VoiceProfile(BaseModel):
+    """Named TTS voice profile mapped to a Cartesia voice ID."""
+
+    id: str = Field(min_length=1)
+    name: str = Field(min_length=1)
+    provider_voice_id: str = Field(min_length=1)
+    description: str = ""
+
+
+class SttConfig(BaseModel):
+    """Speech-to-text provider settings."""
+
+    provider: Literal["deepgram"] = "deepgram"
+    model: str = Field(min_length=1)
+    api_key_env: str = Field(min_length=1)
+    language: str = "en-US"
+    sample_rate: int = Field(default=16000, gt=0)
+
+
+class TtsConfig(BaseModel):
+    """Text-to-speech provider settings and named voice profiles."""
+
+    provider: Literal["cartesia"] = "cartesia"
+    model: str = Field(min_length=1)
+    api_key_env: str = Field(min_length=1)
+    default_voice: str = Field(min_length=1)
+    voices: dict[str, VoiceProfile] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def validate_default_voice(self) -> "TtsConfig":
+        if self.default_voice not in self.voices:
+            raise ValueError(
+                f"default_voice '{self.default_voice}' is not present in voices"
+            )
+        return self
+
+
+class LlmConfig(BaseModel):
+    """OpenAI-compatible LLM provider settings."""
+
+    provider: Literal["openrouter", "openai_compatible"] = "openrouter"
+    base_url: str = Field(min_length=1)
+    model: str = Field(min_length=1)
+    api_key_env: str = Field(min_length=1)
+    temperature: float = Field(default=0.4, ge=0.0, le=2.0)
+    max_tokens: int = Field(default=1024, gt=0)
+
+
+class MemoryConfig(BaseModel):
+    """Pinecone integrated-inference memory settings."""
+
+    provider: Literal["pinecone"] = "pinecone"
+    index_name: str = Field(min_length=1)
+    namespace: str = "default"
+    embed_model: str = Field(min_length=1)
+    api_key_env: str = Field(min_length=1)
+    top_k: int = Field(default=5, gt=0)
+
+
+class AppConfig(BaseModel):
+    """Top-level configuration loaded from models.yaml."""
+
+    stt: SttConfig
+    tts: TtsConfig
+    llm: LlmConfig
+    memory: MemoryConfig
+
+    def get_voice(self, voice_id: str) -> VoiceProfile:
+        """Return the matching VoiceProfile or raise ValueError if unknown."""
+        profile = self.tts.voices.get(voice_id)
+        if profile is None:
+            raise ValueError(f"Unknown voice profile: {voice_id}")
+        return profile
+
+
+def load_config(path: Path) -> AppConfig:
+    """Load and validate an AppConfig from a YAML file path."""
+    if not path.exists():
+        raise FileNotFoundError(f"Config file not found: {path}")
+
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError(f"Invalid config YAML root in {path}")
+    return AppConfig.model_validate(raw)

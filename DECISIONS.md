@@ -58,3 +58,12 @@ _Record every non-trivial choice, why it was made, and how to reverse it later._
 - **Choice:** Keep `CHANGELOG.md` and `ERROR_LOG.md` at the repository root alongside `AGENTS.md`, `DECISIONS.md`, and `todo.md` (rather than creating a `project-history/` subdirectory).
 - **Why:** Both files already exist at root and match `AGENTS.md` Section 0 & Section 7.
 - **Reversible:** Yes — move into `project-history/` anytime if desired.
+
+---
+
+## DEC-007: Proposed Phase 2 WebSocket Control Events (Keep `shared/protocol.md` Read-Only)
+- **Date:** 2026-12-16
+- **Status:** Proposed
+- **Choice:** Define Phase 2 JSON control events in `python-server/voice/protocol.py` (`ClientEventType`: `WAKE_TRIGGERED`, `SESSION_START`, `SET_VOICE`, `SET_MODE`, `END_OF_UTTERANCE`, `BARGE_IN`, `SESSION_END`; `ServerEventType`: `STATE_CHANGED`, `PLAY_CUE`, `CLEAR_AUDIO`, `VOICE_CHANGED`, `MODE_CHANGED`, `ERROR`) using the existing `{"type", "id", "payload"}` envelope without editing `shared/protocol.md`.
+- **Why:** Avoids merge conflicts with Phase 1 work on `feat/phase1-audio-shell` while establishing strict Pydantic schemas for `VoiceSessionManager` and `/ws/voice`.
+- **Reversible:** Yes — once Phase 1 and Phase 2 branches align, merge the finalized event table into `shared/protocol.md`.

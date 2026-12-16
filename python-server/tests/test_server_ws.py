@@ -1,0 +1,106 @@
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from config.loader import load_config
+from voice.protocol import FRAME_BYTES, SAMPLE_RATE, AudioCue, ServerEventType, SessionState
+from voice.server import create_app
+
+CONFIG_PATH = Path(__file__).resolve().parent.parent / "config" / "models.yaml"
+
+
+def test_health_endpoint() -> None:
+    app = create_app(load_config(CONFIG_PATH))
+    client = TestClient(app)
+
+    response = client.get("/health")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "ok"
+    assert body["sample_rate"] == SAMPLE_RATE
+    assert body["frame_bytes"] == FRAME_BYTES
+
+
+def test_ws_voice_valid_events_and_pcm_frames() -> None:
+    cfg = load_config(CONFIG_PATH)
+    app = create_app(cfg)
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/voice") as ws:
+        ws.send_json({"type": "SESSION_START", "id": "req-1", "payload": {"mode": "command"}})
+        state_evt = ws.receive_json()
+        cue_evt = ws.receive_json()
+
+        assert state_evt["type"] == ServerEventType.STATE_CHANGED
+        assert state_evt["payload"]["state"] == SessionState.LISTENING
+        assert cue_evt["type"] == ServerEventType.PLAY_CUE
+        assert cue_evt["payload"]["cue"] == AudioCue.LISTENING
+
+        # Valid 1,024-byte PCM frame succeeds without error
+        ws.send_bytes(b"\x01\x00" * (FRAME_BYTES // 2))
+
+        # Switch voice profile
+        alt_voice = next(vid for vid in cfg.tts.voices if vid != cfg.tts.default_voice)
+        ws.send_json({"type": "SET_VOICE", "id": "req-2", "payload": {"voice_id": alt_voice}})
+        voice_evt = ws.receive_json()
+        assert voice_evt["type"] == ServerEventType.VOICE_CHANGED
+        assert voice_evt["payload"]["voice_id"] == alt_voice
+
+
+def test_ws_voice_malformed_json_and_bad_pcm_frames() -> None:
+    app = create_app(load_config(CONFIG_PATH))
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/voice") as ws:
+        # Malformed JSON
+        ws.send_text("{bad-json")
+        err = ws.receive_json()
+        assert err["type"] == ServerEventType.ERROR
+
+        # Unknown event type
+        ws.send_json({"type": "DOES_NOT_EXIST"})
+        err = ws.receive_json()
+        assert err["type"] == ServerEventType.ERROR
+
+        # Start session then send empty & oversized binary frames
+        ws.send_json({"type": "WAKE_TRIGGERED"})
+        _ = ws.receive_json()  # STATE_CHANGED
+        _ = ws.receive_json()  # PLAY_CUE
+
+        ws.send_bytes(b"")
+        err = ws.receive_json()
+        assert err["type"] == ServerEventType.ERROR
+        assert "1024" in err["payload"]["message"]
+
+        ws.send_bytes(b"\x00" * 2048)
+        err = ws.receive_json()
+        assert err["type"] == ServerEventType.ERROR
+        assert "1024" in err["payload"]["message"]
+
+
+def test_ws_voice_barge_in_emits_clear_audio() -> None:
+    app = create_app(load_config(CONFIG_PATH))
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/voice") as ws:
+        ws.send_json({"type": "SESSION_START"})
+        _ = ws.receive_json()  # STATE_CHANGED -> LISTENING
+        _ = ws.receive_json()  # PLAY_CUE
+
+        ws.send_json({"type": "END_OF_UTTERANCE"})
+        _ = ws.receive_json()  # STATE_CHANGED -> THINKING
+        _ = ws.receive_json()  # PLAY_CUE
+
+        # Simulate server TTS playback transition for Task 1 skeleton
+        app.state.active_session.start_speaking()
+
+        ws.send_json({"type": "BARGE_IN", "id": "barge-1"})
+        clear_evt = ws.receive_json()
+        state_evt = ws.receive_json()
+        cue_evt = ws.receive_json()
+
+        assert clear_evt["type"] == ServerEventType.CLEAR_AUDIO
+        assert state_evt["type"] == ServerEventType.STATE_CHANGED
+        assert state_evt["payload"]["state"] == SessionState.LISTENING
+        assert cue_evt["type"] == ServerEventType.PLAY_CUE
+        assert cue_evt["payload"]["cue"] == AudioCue.LISTENING

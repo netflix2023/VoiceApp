@@ -1,0 +1,44 @@
+stt:
+  provider: deepgram
+  model: nova-3
+  api_key_env: DEEPGRAM_API_KEY
+  language: en-US
+  sample_rate: 16000
+
+tts:
+  provider: cartesia
+  model: sonic-2
+  api_key_env: CARTESIA_API_KEY
+  default_voice: assistant
+  voices:
+    assistant:
+      id: assistant
+      name: Assistant (Balanced)
+      provider_voice_id: a0e99841-438c-4a64-b679-ae501e7d6091
+      description: Crisp, neutral conversational assistant voice
+    coach:
+      id: coach
+      name: Calm Coach
+      provider_voice_id: 79a125e8-cd45-4c13-8a67-188112f4dd22
+      description: Warm, steady pacing for brainstorming and review
+    concise_ops:
+      id: concise_ops
+      name: Concise Ops
+      provider_voice_id: 694f9389-aac1-45b6-b726-9d9369183238
+      description: Brisk, direct voice for hands-free command execution
+
+llm:
+  provider: openrouter
+  base_url: https://openrouter.ai/api/v1
+  model: google/gemini-2.5-flash
+  api_key_env: OPENROUTER_API_KEY
+  temperature: 0.4
+  max_tokens: 1024
+
+memory:
+  provider: pinecone
+  index_name: voiceapp-memory
+  namespace: default
+  embed_model: llama-text-embed-v2
+  api_key_env: PINECONE_API_KEY
+  top_k: 5

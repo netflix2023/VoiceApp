@@ -1,0 +1,189 @@
+from config.loader import AppConfig
+from voice.protocol import (
+    AudioCue,
+    ClientEvent,
+    ClientEventType,
+    OperatingMode,
+    ServerEvent,
+    ServerEventType,
+    SessionState,
+    validate_pcm_frame,
+)
+
+
+class VoiceSessionManager:
+    """Manages state, mode, voice profile, and barge-in transitions for one voice connection."""
+
+    def __init__(self, config: AppConfig) -> None:
+        self.config: AppConfig = config
+        self.state: SessionState = SessionState.IDLE
+        self.mode: OperatingMode = OperatingMode.COMMAND
+        self.voice_id: str = config.tts.default_voice
+        self.frames_received: int = 0
+
+    def handle_audio_frame(self, frame: bytes) -> list[ServerEvent]:
+        """Validate and accept an incoming 1,024-byte PCM audio frame."""
+        validate_pcm_frame(frame)
+        if self.state not in {SessionState.LISTENING, SessionState.SPEAKING}:
+            raise ValueError(
+                f"Cannot accept audio frame in state '{self.state.value}'"
+            )
+        self.frames_received += 1
+        return []
+
+    def handle_client_event(self, event: ClientEvent) -> list[ServerEvent]:
+        """Process a validated ClientEvent and return resulting ServerEvents."""
+        handlers = {
+            ClientEventType.WAKE_TRIGGERED: self._on_session_activate,
+            ClientEventType.SESSION_START: self._on_session_activate,
+            ClientEventType.END_OF_UTTERANCE: self._on_end_of_utterance,
+            ClientEventType.BARGE_IN: self._on_barge_in,
+            ClientEventType.SET_VOICE: self._on_set_voice,
+            ClientEventType.SET_MODE: self._on_set_mode,
+            ClientEventType.SESSION_END: self._on_session_end,
+        }
+        return handlers[event.type](event)
+
+    def start_speaking(self) -> list[ServerEvent]:
+        """Transition THINKING -> SPEAKING when TTS playback starts."""
+        if self.state != SessionState.THINKING:
+            raise ValueError(
+                f"Cannot enter SPEAKING from state '{self.state.value}'"
+            )
+        self.state = SessionState.SPEAKING
+        return [
+            ServerEvent(
+                type=ServerEventType.STATE_CHANGED,
+                payload={"state": self.state},
+            )
+        ]
+
+    def finish_speaking(self) -> list[ServerEvent]:
+        """Transition SPEAKING -> IDLE (command mode) or LISTENING (conversation mode)."""
+        if self.state != SessionState.SPEAKING:
+            raise ValueError(
+                f"Cannot finish speaking from state '{self.state.value}'"
+            )
+        next_state = (
+            SessionState.IDLE
+            if self.mode == OperatingMode.COMMAND
+            else SessionState.LISTENING
+        )
+        self.state = next_state
+        return [
+            ServerEvent(
+                type=ServerEventType.STATE_CHANGED,
+                payload={"state": self.state},
+            )
+        ]
+
+    def _on_session_activate(self, event: ClientEvent) -> list[ServerEvent]:
+        if self.state != SessionState.IDLE:
+            raise ValueError(
+                f"Cannot handle {event.type.value} from state '{self.state.value}'"
+            )
+
+        if "mode" in event.payload:
+            self.mode = self._parse_mode(event.payload["mode"])
+        if "voice_id" in event.payload:
+            profile = self.config.get_voice(str(event.payload["voice_id"]))
+            self.voice_id = profile.id
+
+        self.state = SessionState.LISTENING
+        return [
+            ServerEvent(
+                type=ServerEventType.STATE_CHANGED,
+                id=event.id,
+                payload={"state": self.state},
+            ),
+            ServerEvent(
+                type=ServerEventType.PLAY_CUE,
+                id=event.id,
+                payload={"cue": AudioCue.LISTENING},
+            ),
+        ]
+
+    def _on_end_of_utterance(self, event: ClientEvent) -> list[ServerEvent]:
+        if self.state != SessionState.LISTENING:
+            raise ValueError(
+                f"Cannot handle {event.type.value} from state '{self.state.value}'"
+            )
+        self.state = SessionState.THINKING
+        return [
+            ServerEvent(
+                type=ServerEventType.STATE_CHANGED,
+                id=event.id,
+                payload={"state": self.state},
+            ),
+            ServerEvent(
+                type=ServerEventType.PLAY_CUE,
+                id=event.id,
+                payload={"cue": AudioCue.THINKING},
+            ),
+        ]
+
+    def _on_barge_in(self, event: ClientEvent) -> list[ServerEvent]:
+        if self.state != SessionState.SPEAKING:
+            raise ValueError(
+                f"Cannot handle {event.type.value} from state '{self.state.value}'"
+            )
+        self.state = SessionState.LISTENING
+        return [
+            ServerEvent(type=ServerEventType.CLEAR_AUDIO, id=event.id),
+            ServerEvent(
+                type=ServerEventType.STATE_CHANGED,
+                id=event.id,
+                payload={"state": self.state},
+            ),
+            ServerEvent(
+                type=ServerEventType.PLAY_CUE,
+                id=event.id,
+                payload={"cue": AudioCue.LISTENING},
+            ),
+        ]
+
+    def _on_set_voice(self, event: ClientEvent) -> list[ServerEvent]:
+        voice_id = event.payload.get("voice_id")
+        if not isinstance(voice_id, str) or not voice_id:
+            raise ValueError("SET_VOICE requires non-empty payload.voice_id")
+        profile = self.config.get_voice(voice_id)
+        self.voice_id = profile.id
+        return [
+            ServerEvent(
+                type=ServerEventType.VOICE_CHANGED,
+                id=event.id,
+                payload={"voice_id": profile.id, "name": profile.name},
+            )
+        ]
+
+    def _on_set_mode(self, event: ClientEvent) -> list[ServerEvent]:
+        mode = self._parse_mode(event.payload.get("mode"))
+        self.mode = mode
+        return [
+            ServerEvent(
+                type=ServerEventType.MODE_CHANGED,
+                id=event.id,
+                payload={"mode": self.mode},
+            )
+        ]
+
+    def _on_session_end(self, event: ClientEvent) -> list[ServerEvent]:
+        events: list[ServerEvent] = []
+        if self.state == SessionState.SPEAKING:
+            events.append(ServerEvent(type=ServerEventType.CLEAR_AUDIO, id=event.id))
+        self.state = SessionState.IDLE
+        events.append(
+            ServerEvent(
+                type=ServerEventType.STATE_CHANGED,
+                id=event.id,
+                payload={"state": self.state},
+            )
+        )
+        return events
+
+    @staticmethod
+    def _parse_mode(raw_mode: object) -> OperatingMode:
+        try:
+            return OperatingMode(raw_mode)
+        except ValueError as exc:
+            raise ValueError(f"Invalid operating mode: {raw_mode!r}") from exc
