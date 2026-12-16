@@ -1,0 +1,8 @@
+{
+    "kotlin.languageServer.enabled": true,
+    "java.configuration.updateBuildConfiguration": "automatic",
+    "files.exclude": {
+        "**/.gradle": true,
+        "**/build": true
+    }
+}
