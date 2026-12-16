@@ -58,3 +58,75 @@ _Record every non-trivial choice, why it was made, and how to reverse it later._
 - **Choice:** Keep `CHANGELOG.md` and `ERROR_LOG.md` at the repository root alongside `AGENTS.md`, `DECISIONS.md`, and `todo.md` (rather than creating a `project-history/` subdirectory).
 - **Why:** Both files already exist at root and match `AGENTS.md` Section 0 & Section 7.
 - **Reversible:** Yes — move into `project-history/` anytime if desired.
+
+---
+
+## DEC-007: Synthesized Earcon `.wav` Resources in `res/raw/` for `SoundPool`
+- **Date:** 2026-12-16
+- **Status:** Accepted
+- **Choice:** Generate 5 lightweight 16 kHz mono 16-bit PCM `.wav` tones (`listening.wav`, `thinking.wav`, `done.wav`, `error.wav`, `confirm_needed.wav`) inside `android-client/app/src/main/res/raw/` and load them via `SoundPool`.
+- **Why:** Native `SoundPool` loading avoids runtime synthesis overhead and lets any chime be replaced with custom audio files later with zero Kotlin code changes.
+- **Reversible:** Yes — drop replacement `.wav`/`.ogg` assets with the same names into `res/raw/`.
+
+---
+
+## DEC-008: Phase 1 Manifest Permissions First; `<service>` Deferred to Task 3
+- **Date:** 2026-12-16
+- **Status:** Accepted
+- **Choice:** Add `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_MICROPHONE`, `BLUETOOTH_CONNECT`, and `POST_NOTIFICATIONS` alongside `RECORD_AUDIO`/`INTERNET` in Task 2, while deferring `<service android:name=".service.VoiceForegroundService" ... />` until `VoiceForegroundService` is created in Task 3.
+- **Why:** Keeps `AndroidManifest.xml` free of unresolved class references while ensuring audio permission checks and manifest merger remain valid.
+- **Reversible:** Yes — Task 3 registers the service entry.
+
+---
+
+## DEC-009: Dependency-Free Pluggable `WakeWordEngine` for Task 3
+- **Date:** 2026-12-16
+- **Status:** Accepted
+- **Choice:** Implement `WakeDetector` via `WakeWordEngine` using a pluggable `WakeFrameScorer` interface and a lightweight 16 kHz RMS speech-onset scorer fed from the single active `AudioCaptureDriver` stream (`IDLE_WAKE`), rather than bundling Porcupine or openWakeWord yet.
+- **Why:** Avoids SDK/AccessKey/ONNX setup friction before Task 4's Galaxy S25 loopback verification and prevents competing `AudioRecord` instances on Android 14–16.
+- **Reversible:** Yes — swap in a Porcupine or openWakeWord `WakeFrameScorer` without changing `VoiceForegroundService` or `WakeDetector`.
+
+---
+
+## DEC-010: `VoiceForegroundService` Notification, Haptics & `VIBRATE` Permission
+- **Date:** 2026-12-16
+- **Status:** Accepted
+- **Choice:** Register `VoiceForegroundService` (`foregroundServiceType="microphone"`), add `android.permission.VIBRATE`, expose **Stop** and **Silent/Wake** notification actions, and trigger `VibrationEffect` haptics on `LISTENING`, `CONFIRM_NEEDED`, and `ERROR` (suppressing `LISTENING` in `SILENT` mode while keeping `CONFIRM_NEEDED` and `ERROR` haptics active).
+- **Why:** Required for Android 14–16 background mic survival, quick lock-screen control, and non-audible safety alerts in Silent Mode.
+- **Reversible:** Yes — encapsulated inside `VoiceForegroundService`.
+
+---
+
+## DEC-011: Service-Owned 3-Second Echo Loopback & Single-Screen Diagnostic UI
+- **Date:** 2026-12-16
+- **Status:** Accepted
+- **Choice:** Host `runEchoLoopback`, `setLoopbackOnWake` (default `true` in Phase 1), `triggerManualWake`, and `setPreferredInput` inside `VoiceServiceController` / `VoiceSessionOrchestrator`, and keep the Compose diagnostic UI in `MainActivity.kt` with zero extra ViewModel/navigation files.
+- **Why:** Keeping loopback inside `VoiceForegroundService` lets the Galaxy S25 run wake -> duck -> chime -> 3s capture -> playback -> barge-in while the screen is locked without competing `AudioRecord` sessions, and keeps UI minimal.
+- **Reversible:** Yes — set `loopbackOnWake` default to `false` once Phase 2 `network/` WebSocket streaming is wired.
+
+---
+
+## DEC-012: Per-Branch Task Files Under `todos/<branch>.md`
+- **Date:** 2026-12-16
+- **Status:** Accepted
+- **Choice:** Keep root `todo.md` as a high-level master phase/branch index and store each feature branch's detailed tasks in `todos/<branch-with-hyphens>.md` (starting with `todos/feat-phase1-audio-shell.md`).
+- **Why:** Prevents confusing tasks across branches and avoids `todo.md` merge conflicts when multiple feature branches advance in parallel.
+- **Reversible:** Yes — consolidate back into `todo.md` anytime if desired.
+
+---
+
+## DEC-013: Offline `openWakeWord` (`onnxruntime-android` + `"Hey Jarvis"` v0.5.1)
+- **Date:** 2026-12-16
+- **Status:** Accepted
+- **Choice:** Add `com.microsoft.onnxruntime:onnxruntime-android:1.20.0` and bundle the 3-stage `openWakeWord` v0.5.1 ONNX pipeline (`melspectrogram.onnx`, `embedding_model.onnx`, `hey_jarvis_v0.1.onnx` in `app/src/main/assets/openwakeword/`) behind `WakeFrameScorer` (`OpenWakeWordWakeScorer`), with `EnergyOnsetWakeScorer` kept as a fallback/test scorer (`rmsThreshold = 0.025f`).
+- **Why:** Runs 100% offline with zero API keys/accounts, aligns directly with `WakeWordEngine`'s `WakeFrameScorer` boundary, and converts `32 ms` (`512`-sample) frames cleanly into `openWakeWord`'s `80 ms` (`1,280`-sample) pipeline.
+- **Reversible:** Yes — swap the `.onnx` wake model asset or replace `OpenWakeWordWakeScorer` with Porcupine anytime without changing `VoiceForegroundService`.
+
+---
+
+## DEC-014: Samsung Audio Level & Notification Rate Fixes (`USAGE_MEDIA` + `+9.5 dB` Mic Gain)
+- **Date:** 2026-12-16
+- **Status:** Accepted
+- **Choice:** Use `AudioAttributes.USAGE_MEDIA` for `AudioTrack`/`SoundPool` (instead of `USAGE_ASSISTANT`, which Samsung One UI mapped to muted stream `11` on speaker), apply a `3.0x` (`+9.5 dB`) clamped PCM preamp on hardware mic reads, map `vadLevel` perceptually (`-48..-6 dBFS`), and update the foreground notification only on mode/phase/route transitions (not 31 Hz `vadLevel` updates).
+- **Why:** S10 Lite `dumpsys media.audio_flinger` showed `STREAM_ASSISTANT` (`11`) at `-inf dB` on speaker, Bluetooth SCO speech below `8%` linear RMS, and 32 ms `notify()` spam in `logcat`.
+- **Reversible:** Yes — adjust `DEFAULT_INPUT_GAIN` or `AudioAttributes` usage in `audio/`.
