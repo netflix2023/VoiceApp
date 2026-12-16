@@ -1,6 +1,10 @@
 # Changelog
 
 ## 2026-12-16
+- **Phase 1–2 Bridge Task 3 — Config Persistence, Connection/Transcript UI & Debug APK (`feat/phase1-2-voice-bridge`):**
+  - Enabled `BuildConfig` in `android-client/app/build.gradle.kts` reading optional untracked `local.properties` keys (`VOICEAPP_SERVER_URL`, `VOICEAPP_TOKEN`) with empty-string defaults in Git.
+  - Updated `MainActivity.kt` with `SharedPreferences` persistence (`server_url`, `auth_token`) + trimmed `connectServer` inputs, `ServerConnectionCard` (URL, masked Bearer token + Show/Hide toggle, live `connectionState` badge, Connect/Disconnect), Voice Profile selector chips (`assistant`/`Thalia`, `coach`/`Orion`, `concise_ops`/`Apollo`), `TextInput` bar, `TranscriptsCard` (`thinkingSummary` + scrolling `transcripts`), and retained manual `EchoLoopbackCard`.
+  - Verified `./gradlew testDebugUnitTest assembleDebug --no-daemon --console=plain`: **49/49 tests passed** across 5 suites and assembled `app-debug.apk` (`84M`) ready for live Modal E2E verification.
 - **Phase 1–2 Bridge Task 2 — Wire `VoiceTransport` into `VoiceForegroundService` (`feat/phase1-2-voice-bridge`):**
   - Extended `VoiceServiceController` & `ShellState` (`TranscriptEntry`, `connectionState`, `serverUrl`, `voiceId`, `thinkingSummary`, capped 30-entry `transcripts`, `connectServer`, `disconnectServer`, `setVoice`, `sendTextInput`).
   - Wired `OkHttpVoiceTransport` into `VoiceSessionOrchestrator` & `VoiceForegroundService`: gated binary PCM uplink (`CONNECTED && isActive && mode != SILENT && phase != IDLE && !isLoopbackActive`), built sequential generation-guarded `Channel` TTS playback queue with turn-end drain barrier before re-arming `WakeDetector`, added immediate `flushTtsPlayback()` on `AudioStop`/`triggerBargeIn()`/`SILENT`, defaulted `loopbackOnWake = false` upon connecting, and verified 49/49 Android unit tests passing (`VoiceServiceControllerTest` 15/15).

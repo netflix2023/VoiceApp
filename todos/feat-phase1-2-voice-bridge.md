@@ -13,7 +13,8 @@
   - [x] **Subtask 2.2:** Implemented `VoiceSessionOrchestrator` transport wiring (uplink PCM gating, sequential interruptible TTS `Channel` queue with turn-end drain barrier, immediate `AudioStop`/barge-in flush, `loopbackOnWake = false` auto-default when connected, `SILENT` text-in/out suppression, and 30-entry capped rolling transcripts) and wired `OkHttpVoiceTransport()` in `VoiceForegroundService`.
   - [x] **Break Checkpoint 2:** Verified `./gradlew testDebugUnitTest --no-daemon --console=plain` (49/49 passing), updated logs, committed locally, and stopped for review.
 
-- [ ] **Task 3 — Connection / Transcript UI & Live Phone + Modal End-to-End Verification**
-  - [ ] **Subtask 3.1:** Add Server URL + masked `VOICEAPP_TOKEN` (`SharedPreferences` + optional untracked `local.properties` -> `BuildConfig` prefill), Connect/Disconnect controls, voice selector, live transcripts, and `TextInput` bar in `MainActivity.kt`.
-  - [ ] **Subtask 3.2:** Run local Android unit tests + debug APK build; wait for Neftali's `pytest` + `modal deploy modal_app.py` check and execute live phone + Modal voice, lock-screen Bluetooth, and barge-in E2E verification.
+- [/] **Task 3 — Connection / Transcript UI & Live Phone + Modal End-to-End Verification**
+  - [x] **Subtask 3.1:** Proposed `app/build.gradle.kts` (`local.properties` → `BuildConfig`), `SharedPreferences` persistence, minimal Material 3 UI in `MainActivity.kt`, and Deliverables List.
+  - [x] **Subtask 3.2:** Implemented `BuildConfig` (`VOICEAPP_SERVER_URL`, `VOICEAPP_TOKEN` defaulting to `""`), `SharedPreferences` persistence with trimmed `serverUrl`/`authToken`, Server Connection / Voice Profile / Text Input / Live Transcript UI in `MainActivity.kt`, and verified 49/49 unit tests + `app-debug.apk` (`84M`).
+  - [ ] **Subtask 3.3:** Deploy updated `python-server/` to Modal, install `app-debug.apk` onto Galaxy S25, and run live phone ↔ Modal voice, lock-screen Bluetooth, Silent text, and barge-in E2E verification.
   - [ ] **Break Checkpoint 3:** Final integration sign-off before Phase 3.
