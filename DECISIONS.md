@@ -1,0 +1,60 @@
+# DECISIONS.md — Architectural & Workflow Decision Log
+
+_Record every non-trivial choice, why it was made, and how to reverse it later._
+
+---
+
+## DEC-001: Single Local Git Repo + Drive Mirror (No Git Worktree on FUSE)
+- **Date:** 2026-12-15
+- **Status:** Accepted
+- **Choice:** Keep `~/projects/VoiceApp` as the single Git repository and build workspace on local ext4. Mirror clean docs and approved source snapshots to Google Drive (`/mnt/chromeos/shared/GoogleDrive/.../VoiceApp`) without `.git/`, `.gradle/`, `build/`, or `.venv/`.
+- **Why:** Google Drive in Crostini is a FUSE mount with high metadata/stat latency and weak POSIX lock/link semantics. A `git worktree` on Google Drive would risk `.git` pointer/index corruption, slow git operations, and Drive sync conflicts on `.git` lock files.
+- **Reversible:** Yes — if moving off Chromebook/Crostini to a standard local drive or GitHub remote, normal `git clone` / `git push` replaces the manual/scripted Drive mirror.
+
+---
+
+## DEC-002: Drafts, Deliverables Lists, and Pre-Git Approval Workflow
+- **Date:** 2026-12-15
+- **Status:** Accepted
+- **Choice:** Present draft plans and interfaces as artifacts or Drive docs first, always accompanied by an explicit **Deliverables List** of files/folders to create, edit, or delete. Only write and commit changes into `~/projects/VoiceApp` after Neftali approves.
+- **Why:** Prevents unapproved code churn in Git and keeps every proposed step easy to inspect at a glance.
+- **Reversible:** Yes — workflow rule in `AGENTS.md`.
+
+---
+
+## DEC-003: Fixed 32 ms PCM Frame Size (512 Samples / 1,024 Bytes)
+- **Date:** 2026-12-15
+- **Status:** Accepted
+- **Choice:** Standardize WebSocket binary audio chunks and `PcmAudioFormat` on `16,000 Hz`, signed 16-bit LE (`pcm_s16le`), mono (`1` channel), **`32 ms` = `512` samples = `1,024` bytes** per frame.
+- **Why:** Silero VAD at 16 kHz operates natively on 512-sample (32 ms) windows, and 32 ms lowers per-frame callback/IPC overhead on the Chromebook + Android loop while keeping barge-in responsive.
+- **Reversible:** Yes — change `FRAME_DURATION_MS` in `PcmAudioFormat` and `shared/protocol.md`, or re-chunk in `AndroidAudioCaptureDriver` / Pipecat transport if a downstream STT/wake engine prefers 20 ms (`640` bytes).
+
+---
+
+## DEC-004: Audio Interface Extensions & Removal of `AudioManager.kt` Stub
+- **Date:** 2026-12-15
+- **Status:** Accepted
+- **Choice:**
+  - Extend `AudioCaptureDriver` with `activeInput: StateFlow<AudioInputRoute>`, `isCapturing: StateFlow<Boolean>`, `release()`, and `Result<Unit>` return on `startCapture()`.
+  - Include `AudioCue.CONFIRM_NEEDED` (aligned with `docs/MVP.md`) and `release()` on `AudioFeedbackDriver`.
+  - Remove unused placeholder `com.voice.shell.audio.AudioManager` in Step 3.
+- **Why:** Exposes observable mic-route/capture state to `VoiceForegroundService` and Compose UI without leaking Android SDK types (`AudioDeviceInfo`), forces explicit handling of permission/hardware init failures, and avoids shadowing `android.media.AudioManager`.
+- **Reversible:** Yes — interfaces are pre-implementation (`Task 1`).
+
+---
+
+## DEC-005: Explicit Kotlin Coroutines & Test Dependencies
+- **Date:** 2026-12-15
+- **Status:** Accepted
+- **Choice:** Add `kotlinx-coroutines-core` and `kotlinx-coroutines-test` to `android-client/gradle/libs.versions.toml` and `android-client/app/build.gradle.kts`.
+- **Why:** `AudioCaptureDriver` and `AudioFeedbackDriver` expose `Flow` / `StateFlow` and `suspend` methods; pure JVM unit tests need `runTest` and coroutines APIs explicitly declared.
+- **Reversible:** Yes — standard Gradle dependency entries.
+
+---
+
+## DEC-006: Root History Logs (`CHANGELOG.md` / `ERROR_LOG.md`)
+- **Date:** 2026-12-15
+- **Status:** Accepted
+- **Choice:** Keep `CHANGELOG.md` and `ERROR_LOG.md` at the repository root alongside `AGENTS.md`, `DECISIONS.md`, and `todo.md` (rather than creating a `project-history/` subdirectory).
+- **Why:** Both files already exist at root and match `AGENTS.md` Section 0 & Section 7.
+- **Reversible:** Yes — move into `project-history/` anytime if desired.
