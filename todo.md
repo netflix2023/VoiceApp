@@ -4,7 +4,7 @@
 
 ## Phase 1: Android Phone Shell ("Ears & Mouth")
 - [/] **Branch `feat/phase1-audio-shell`** — Audio I/O, Foreground Service, Wake/Mode State & Diagnostic Loopback
-  - **Active Branch Todo:** [`todos/feat-phase1-audio-shell.md`](todos/feat-phase1-audio-shell.md) *(Tasks 1–3 + Subtask 4.1 done; debug APK built, awaiting Galaxy S25 ADB verification)*
+  - **Active Branch Todo:** [`todos/feat-phase1-audio-shell.md`](todos/feat-phase1-audio-shell.md) *(Tasks 1–3 + Subtask 4.1 + openWakeWord + S10 Lite Bluetooth verification done; Galaxy S25 check / branch merge pending)*
 - [ ] **Branch `feat/phase1-network-transport`** — Phase 1/2 WebSocket Bridge (`network/`)
   - Define `VoiceTransport` interface and implement `OkHttpVoiceTransport` (WebSocket over Tailscale, auto-reconnect backoff, binary/JSON framing)
 

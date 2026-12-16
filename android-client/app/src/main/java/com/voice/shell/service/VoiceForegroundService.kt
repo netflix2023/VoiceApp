@@ -32,8 +32,9 @@ import com.voice.shell.wake.ModeStateMachine
 import com.voice.shell.wake.ShellMode
 import com.voice.shell.wake.VoicePhase
 import com.voice.shell.wake.WakeDetector
-import com.voice.shell.wake.WakeWordEngine
 import com.voice.shell.wake.calculateNormalizedRms
+import com.voice.shell.wake.createDefaultWakeWordEngine
+import com.voice.shell.wake.rmsToDisplayLevel
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
@@ -54,6 +55,14 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+
+internal fun shouldUpdateForegroundNotification(previous: ShellState?, current: ShellState): Boolean {
+    if (previous == null) return true
+    return previous.isServiceRunning != current.isServiceRunning ||
+        previous.mode != current.mode ||
+        previous.phase != current.phase ||
+        previous.activeInput != current.activeInput
+}
 
 internal enum class HapticCue {
     LISTENING,
@@ -97,8 +106,7 @@ internal class VoiceSessionOrchestrator(
     init {
         scope.launch {
             captureDriver.pcmFrames.collect { frame ->
-                val rms = calculateNormalizedRms(frame)
-                vadLevel.value = rms
+                vadLevel.value = rmsToDisplayLevel(calculateNormalizedRms(frame))
                 publishState()
 
                 val snapshot = modeStateMachine.state.value
@@ -567,6 +575,7 @@ class VoiceForegroundService : Service() {
 
     private lateinit var notificationManager: NotificationManager
     private lateinit var orchestrator: VoiceSessionOrchestrator
+    private var lastNotifiedState: ShellState? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -576,12 +585,15 @@ class VoiceForegroundService : Service() {
         orchestrator = VoiceSessionOrchestrator(
             captureDriver = AndroidAudioCaptureDriver(applicationContext),
             feedbackDriver = AndroidAudioFeedbackDriver(applicationContext),
-            wakeDetector = WakeWordEngine(),
+            wakeDetector = createDefaultWakeWordEngine(applicationContext),
             modeStateMachine = ModeStateMachine(),
             hapticFeedback = PlatformHapticFeedback(applicationContext),
             onStateChanged = { state ->
-                if (state.isServiceRunning) {
+                if (state.isServiceRunning && shouldUpdateForegroundNotification(lastNotifiedState, state)) {
+                    lastNotifiedState = state
                     runCatching { notificationManager.notify(NOTIFICATION_ID, buildNotification(state)) }
+                } else if (!state.isServiceRunning) {
+                    lastNotifiedState = null
                 }
             },
         )
@@ -610,6 +622,11 @@ class VoiceForegroundService : Service() {
                 serviceScope.launch {
                     orchestrator.setMode(targetMode)
                 }
+            }
+
+            ACTION_MANUAL_WAKE -> {
+                startInForeground(orchestrator.state.value)
+                orchestrator.triggerManualWake()
             }
 
             ACTION_START, null -> {
@@ -715,6 +732,7 @@ class VoiceForegroundService : Service() {
         const val ACTION_START = "com.voice.shell.action.START"
         const val ACTION_STOP = "com.voice.shell.action.STOP"
         const val ACTION_TOGGLE_SILENT = "com.voice.shell.action.TOGGLE_SILENT"
+        const val ACTION_MANUAL_WAKE = "com.voice.shell.action.MANUAL_WAKE"
         const val EXTRA_MODE = "extra_mode"
 
         fun start(context: Context, mode: ShellMode = ShellMode.IDLE_WAKE) {

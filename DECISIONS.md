@@ -112,3 +112,21 @@ _Record every non-trivial choice, why it was made, and how to reverse it later._
 - **Choice:** Keep root `todo.md` as a high-level master phase/branch index and store each feature branch's detailed tasks in `todos/<branch-with-hyphens>.md` (starting with `todos/feat-phase1-audio-shell.md`).
 - **Why:** Prevents confusing tasks across branches and avoids `todo.md` merge conflicts when multiple feature branches advance in parallel.
 - **Reversible:** Yes — consolidate back into `todo.md` anytime if desired.
+
+---
+
+## DEC-013: Offline `openWakeWord` (`onnxruntime-android` + `"Hey Jarvis"` v0.5.1)
+- **Date:** 2026-12-16
+- **Status:** Accepted
+- **Choice:** Add `com.microsoft.onnxruntime:onnxruntime-android:1.20.0` and bundle the 3-stage `openWakeWord` v0.5.1 ONNX pipeline (`melspectrogram.onnx`, `embedding_model.onnx`, `hey_jarvis_v0.1.onnx` in `app/src/main/assets/openwakeword/`) behind `WakeFrameScorer` (`OpenWakeWordWakeScorer`), with `EnergyOnsetWakeScorer` kept as a fallback/test scorer (`rmsThreshold = 0.025f`).
+- **Why:** Runs 100% offline with zero API keys/accounts, aligns directly with `WakeWordEngine`'s `WakeFrameScorer` boundary, and converts `32 ms` (`512`-sample) frames cleanly into `openWakeWord`'s `80 ms` (`1,280`-sample) pipeline.
+- **Reversible:** Yes — swap the `.onnx` wake model asset or replace `OpenWakeWordWakeScorer` with Porcupine anytime without changing `VoiceForegroundService`.
+
+---
+
+## DEC-014: Samsung Audio Level & Notification Rate Fixes (`USAGE_MEDIA` + `+9.5 dB` Mic Gain)
+- **Date:** 2026-12-16
+- **Status:** Accepted
+- **Choice:** Use `AudioAttributes.USAGE_MEDIA` for `AudioTrack`/`SoundPool` (instead of `USAGE_ASSISTANT`, which Samsung One UI mapped to muted stream `11` on speaker), apply a `3.0x` (`+9.5 dB`) clamped PCM preamp on hardware mic reads, map `vadLevel` perceptually (`-48..-6 dBFS`), and update the foreground notification only on mode/phase/route transitions (not 31 Hz `vadLevel` updates).
+- **Why:** S10 Lite `dumpsys media.audio_flinger` showed `STREAM_ASSISTANT` (`11`) at `-inf dB` on speaker, Bluetooth SCO speech below `8%` linear RMS, and 32 ms `notify()` spam in `logcat`.
+- **Reversible:** Yes — adjust `DEFAULT_INPUT_GAIN` or `AudioAttributes` usage in `audio/`.

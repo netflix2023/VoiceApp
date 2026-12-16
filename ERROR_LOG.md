@@ -11,3 +11,8 @@ _Log build failures, FUSE/ADB quirks, audio focus bugs, and root-cause fixes her
 - **Symptom:** `triggerBargeInCancelsActiveLoopbackPlaybackAndKeepsListeningPhase` failed (`expected:<1> but was:<2>`).
 - **Root Cause:** `VoiceSessionOrchestrator.runEchoLoopback` intentionally flushes stale output via `stopPlayback()` before starting capture, so total calls after a mid-loopback `triggerBargeIn()` equal `2` rather than `1`.
 - **Fix / Prevention:** Assert the before/after `triggerBargeIn()` call delta (`stopCallsBeforeBargeIn + 1`) instead of an absolute count from session start.
+
+## 2026-12-16 — Crostini USB ADB `no permissions (not in plugdev group)`
+- **Symptom:** `adb devices` reported `RF8N704ZWET no permissions (user neftalibautista1415 is not in the plugdev group)` even though `lsusb` saw `04e8:6860` (Samsung MTP+ADB).
+- **Root Cause:** Crostini lacked the `plugdev` group and a `udev` rule granting device-node access for Samsung USB vendor `04e8`.
+- **Fix / Prevention:** Created `plugdev` group, added user to `plugdev`, wrote `/etc/udev/rules.d/51-android.rules` (`SUBSYSTEM=="usb", ATTR{idVendor}=="04e8", MODE="0666", GROUP="plugdev"`), reloaded/triggered `udevadm`, and restarted ADB (`adb kill-server && adb start-server`).

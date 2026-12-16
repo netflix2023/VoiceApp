@@ -22,7 +22,7 @@
   - *Break Checkpoint 3:* Completed — stopped after 28/28 unit tests passed on `feat/phase1-audio-shell`
 
 ## Section: Diagnostic UI & Device Verification (`ui/`, Galaxy S25)
-- [/] **Task 4 — Diagnostic UI & Lock-Screen Loopback Test** *(APK built; awaiting Galaxy S25 ADB install & lock-screen verification)*
+- [/] **Task 4 — Diagnostic UI & Lock-Screen Loopback Test** *(verified on Galaxy S10 Lite Android 13; Galaxy S25 final device check optional/pending)*
   - [x] **Subtask 4.1:** Wire minimal Compose controls in `MainActivity` (mic route status, VAD indicator, 3s echo loopback)
-  - [/] **Subtask 4.2:** Build APK on local Linux path (`~/projects/VoiceApp/android-client`), install on Galaxy S25, and verify screen-locked Bluetooth loopback
-  - *Break Checkpoint 4:* Phase 1 audio shell complete — pause before `network/` transport or Phase 2
+  - [/] **Subtask 4.2:** Build APK on local Linux path (`~/projects/VoiceApp/android-client`), install and verify locked-screen Bluetooth + openWakeWord loopback *(verified on Galaxy S10 Lite `SM-G770U1`; Galaxy S25 Android 14–16 check pending)*
+  - *Break Checkpoint 4:* Ready to wrap `feat/phase1-audio-shell` after S25 check (or sign-off) before starting `feat/phase1-network-transport`

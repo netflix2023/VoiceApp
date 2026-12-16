@@ -163,6 +163,31 @@ class AndroidAudioDriversTest {
     }
 
     @Test
+    fun applyPcmGainAmplifiesQuietSamplesAndClampsWithoutOverflow() {
+        fun encodeSamples(vararg samples: Int): ByteArray {
+            val out = ByteArray(samples.size * 2)
+            samples.forEachIndexed { i, s ->
+                out[i * 2] = (s and 0xFF).toByte()
+                out[i * 2 + 1] = ((s ushr 8) and 0xFF).toByte()
+            }
+            return out
+        }
+        fun decodeSample(pcm: ByteArray, index: Int): Int {
+            val lo = pcm[index * 2].toInt() and 0xFF
+            val hi = pcm[index * 2 + 1].toInt()
+            return ((hi shl 8) or lo).toShort().toInt()
+        }
+
+        val pcm = encodeSamples(1_000, -1_500, 20_000, -20_000)
+        applyPcmGain(pcm, pcm.size, gain = 3.0f)
+
+        assertEquals(3_000, decodeSample(pcm, 0))
+        assertEquals(-4_500, decodeSample(pcm, 1))
+        assertEquals(Short.MAX_VALUE.toInt(), decodeSample(pcm, 2))
+        assertEquals(Short.MIN_VALUE.toInt(), decodeSample(pcm, 3))
+    }
+
+    @Test
     fun feedbackDriverPlaysAllCuesAndIgnoresAfterRelease() {
         val backend = FakeFeedbackBackend()
         val driver = AndroidAudioFeedbackDriver(backend = backend)

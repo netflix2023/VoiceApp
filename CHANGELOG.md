@@ -26,3 +26,8 @@
   - Implemented minimal single-screen Material 3 Compose diagnostic UI in `MainActivity.kt` (permission requests, live `ShellState`, mic route preference, mode switcher, Hold-to-Talk, Manual Wake, Barge-In, and 3s Echo Loopback controls).
   - Split task tracking into root `todo.md` (master phase/branch index) and per-branch `todos/feat-phase1-audio-shell.md` (`DEC-012`, updated `AGENTS.md`).
   - Added 4 loopback/barge-in/route tests in `VoiceServiceControllerTest.kt` (9/9) and verified all 32 JVM unit tests pass plus `app-debug.apk` built cleanly via `./gradlew testDebugUnitTest assembleDebug --no-daemon`.
+- **Task 4 (openWakeWord, Audio Levels & S10 Lite Verification):**
+  - Integrated offline 3-stage `openWakeWord` v0.5.1 ONNX pipeline (`com.microsoft.onnxruntime:onnxruntime-android:1.20.0`, `melspectrogram.onnx`, `embedding_model.onnx`, `hey_jarvis_v0.1.onnx`) behind `WakeFrameScorer` (`DEC-013`).
+  - Switched `AndroidAudioFeedbackDriver` from `USAGE_ASSISTANT` to `USAGE_MEDIA` (fixing Samsung muted Stream 11), added `+9.5 dB` (`3.0f`) clamped capture gain + perceptual dBFS VAD display (`rmsToDisplayLevel`), eliminated 31 Hz notification updates via `shouldUpdateForegroundNotification`, and added `ACTION_MANUAL_WAKE` (`DEC-014`).
+  - Added 4 unit tests across `AndroidAudioDriversTest`, `WakeAndModeTests`, and `VoiceServiceControllerTest` (36/36 passing via `./gradlew testDebugUnitTest --no-daemon`).
+  - Installed and verified on Galaxy S10 Lite (`SM-G770U1`, Android 13): Bluetooth SCO 16 kHz capture + Qualcomm Fluence AEC/NS, audio playback, and `"Hey Jarvis"` wake-word loopback (`0.72–0.98` ONNX scores).

@@ -421,6 +421,27 @@ class VoiceServiceControllerTest {
         controller.release()
     }
 
+    @Test
+    fun notificationFilterSkipsPureVadLevelChangesAndFiresOnRouteOrPhaseChange() {
+        val base = ShellState(
+            isServiceRunning = true,
+            mode = ShellMode.IDLE_WAKE,
+            phase = VoicePhase.IDLE,
+            activeInput = AudioInputRoute(AudioInputType.BLUETOOTH_SCO, "Galaxy Buds", isBluetoothActive = true),
+            vadLevel = 0.10f,
+        )
+        assertTrue(shouldUpdateForegroundNotification(null, base))
+        assertFalse(shouldUpdateForegroundNotification(base, base.copy(vadLevel = 0.65f)))
+        assertTrue(shouldUpdateForegroundNotification(base, base.copy(phase = VoicePhase.LISTENING)))
+        assertTrue(shouldUpdateForegroundNotification(base, base.copy(mode = ShellMode.SILENT)))
+        assertTrue(
+            shouldUpdateForegroundNotification(
+                base,
+                base.copy(activeInput = AudioInputRoute(AudioInputType.BUILTIN_MIC, "Phone Mic", false)),
+            ),
+        )
+    }
+
     private fun generateSineFrame(amplitude: Int, frequencyHz: Double = 440.0): ByteArray {
         val bytes = ByteArray(PcmAudioFormat.FRAME_BYTES)
         for (i in 0 until PcmAudioFormat.FRAME_SAMPLES) {

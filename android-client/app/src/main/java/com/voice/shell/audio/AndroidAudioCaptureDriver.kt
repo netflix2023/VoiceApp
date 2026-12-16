@@ -56,6 +56,21 @@ internal interface CaptureBackend {
     fun openSession(initialDevice: CaptureDeviceDescriptor?): CaptureSession
 }
 
+internal fun applyPcmGain(pcm: ByteArray, length: Int, gain: Float) {
+    if (gain == 1.0f || length < 2) return
+    var i = 0
+    while (i + 1 < length) {
+        val lo = pcm[i].toInt() and 0xFF
+        val hi = pcm[i + 1].toInt()
+        val sample = ((hi shl 8) or lo).toShort().toInt()
+        val boosted = (sample * gain).toInt()
+            .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+        pcm[i] = (boosted and 0xFF).toByte()
+        pcm[i + 1] = ((boosted ushr 8) and 0xFF).toByte()
+        i += 2
+    }
+}
+
 internal fun selectCaptureDevice(
     devices: List<CaptureDeviceDescriptor>,
     preference: AudioInputPreference,
@@ -398,7 +413,11 @@ private class PlatformCaptureBackend(
         override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
             if (closed.get()) return -1
             return try {
-                record.read(buffer, offset, length, AudioRecord.READ_BLOCKING)
+                val bytesRead = record.read(buffer, offset, length, AudioRecord.READ_BLOCKING)
+                if (bytesRead > 1 && offset == 0) {
+                    applyPcmGain(buffer, bytesRead, DEFAULT_HARDWARE_INPUT_GAIN)
+                }
+                bytesRead
             } catch (_: IllegalStateException) {
                 -1
             }
@@ -419,6 +438,9 @@ private class PlatformCaptureBackend(
     }
 
     companion object {
+        // +9.5 dB preamp lifts quiet Bluetooth SCO / VOICE_COMMUNICATION speech without clipping.
+        private const val DEFAULT_HARDWARE_INPUT_GAIN = 3.0f
+
         private fun isExternalRoute(type: AudioInputType): Boolean =
             type == AudioInputType.BLUETOOTH_BLE ||
                 type == AudioInputType.BLUETOOTH_SCO ||

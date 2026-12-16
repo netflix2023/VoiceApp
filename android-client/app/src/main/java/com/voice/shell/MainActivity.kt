@@ -250,6 +250,10 @@ fun VoiceShellHome(
                     text = "Mode: ${state.mode.name} · Phase: ${state.phase.name}",
                     style = MaterialTheme.typography.bodyMedium,
                 )
+                Text(
+                    text = "Wake Phrase: \"Hey Jarvis\" (offline openWakeWord)",
+                    style = MaterialTheme.typography.bodySmall,
+                )
                 val routeKind = if (state.activeInput.isBluetoothActive) "Bluetooth" else "Phone/Local"
                 Text(
                     text = "Mic Route: ${state.activeInput.label} ($routeKind)",
