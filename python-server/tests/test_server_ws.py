@@ -141,6 +141,13 @@ def test_ws_voice_auth_token_enforcement(monkeypatch: pytest.MonkeyPatch) -> Non
         evt = ws.receive_json()
         assert evt["type"] == ServerEventType.STATE_CHANGED
 
+    # Whitespace-only VOICEAPP_TOKEN treated as unset
+    monkeypatch.setenv("VOICEAPP_TOKEN", "   ")
+    with client.websocket_connect("/ws/voice") as ws:
+        ws.send_json({"type": "SESSION_START"})
+        evt = ws.receive_json()
+        assert evt["type"] == ServerEventType.STATE_CHANGED
+
 
 def test_ws_voice_full_duplex_pcm_accepted_in_idle_and_thinking() -> None:
     app = create_app(load_config(CONFIG_PATH))

@@ -93,7 +93,7 @@ def create_app(
 
 
 def _is_authorized(websocket: WebSocket, config: AppConfig) -> bool:
-    expected = os.getenv(config.session.auth_token_env, "")
+    expected = os.getenv(config.session.auth_token_env, "").strip()
     if not expected:
         return True
     auth_header = websocket.headers.get("authorization", "")

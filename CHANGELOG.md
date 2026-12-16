@@ -1,6 +1,9 @@
 # Changelog
 
 ## 2026-12-16
+- **Modal Serverless Verification & Cold-Start/Auth Hardening:**
+  - Diagnosed Modal `HTTP 403` (`voiceapp-secrets` placeholder `<VOICEAPP_TOKEN>` + pre-accept close), stripped whitespace tokens in `voice/server.py`, added `open_timeout=60` to `tests/loopback_cli.py`, enabled `enable_memory_snapshot=True` in `modal_app.py`, and synced `voiceapp-secrets` from `.env`.
+  - Redeployed `modal_app.py` and verified 31/31 `pytest` tests plus live `wss://neftalibautista1415--voiceapp-server-web.us-east.modal.run/ws/voice` loopback (`313,344` PCM bytes returned to `.tmp/out.wav`).
 - **Phase 2 Master Sync, Full-Duplex PCM & Modal Serverless (`modal_app.py`):**
   - Merged `origin/master` (Phase 1) into `feat/phase2-voice-pipeline` (`895a8dd`), preserving `shared/protocol.md`, `android-client/`, and `python-server/`.
   - Fixed full-duplex PCM acceptance in `voice/session.py` (`IDLE` silently ignores valid 1,024-byte frames; `LISTENING`, `THINKING`, `EXECUTING`, and `SPEAKING` accept them) and added `shared/protocol.md` client event aliases (`session.start`, `session.stop`, `mode.set`, `barge_in`, `ping`) in `voice/protocol.py`.

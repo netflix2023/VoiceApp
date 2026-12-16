@@ -28,5 +28,6 @@
 - [x] **4.1** Add optional `--live-mic` mode to `tests/loopback_cli.py` for local voice soak testing.
 - [x] **4.2** Verify server binding over Tailscale (`VOICEAPP_TOKEN`, `live_idle_timeout_secs`, `README.md`) and live end-to-end Deepgram + Gemini + Neon `pgvector` smoke test.
 - [x] **4.3** Sync `origin/master` (Phase 1) into `feat/phase2-voice-pipeline`, verify full-duplex PCM acceptance (`IDLE` ignored, `LISTENING`/`THINKING`/`EXECUTING`/`SPEAKING` accepted), and add `modal_app.py` + `tests/test_modal_app.py`.
-- [/] **Break Checkpoint 4:** Phase 2 Definition of Done sign-off with Neftali.
+- [x] **4.4** Verify Modal `wss://` deployment end-to-end (`enable_memory_snapshot=True`, `open_timeout=60`, `voiceapp-secrets` synced from `.env`, live loopback returning TTS audio).
+- [/] **Break Checkpoint 4:** Phase 2 Definition of Done sign-off with Neftali (awaiting merge-to-master approval).
 

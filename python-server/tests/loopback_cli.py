@@ -84,7 +84,11 @@ async def run_loopback(
 
     start_ts = time.perf_counter()
 
-    async with websockets.connect(url, additional_headers=_connect_headers(token)) as ws:
+    async with websockets.connect(
+        url,
+        additional_headers=_connect_headers(token),
+        open_timeout=60,
+    ) as ws:
         await ws.send(
             json.dumps(
                 {
@@ -185,7 +189,11 @@ async def run_live_mic(
             outdata[available:] = b"\x00" * (needed - available)
             playback_buffer.clear()
 
-    async with websockets.connect(url, additional_headers=_connect_headers(token)) as ws:
+    async with websockets.connect(
+        url,
+        additional_headers=_connect_headers(token),
+        open_timeout=60,
+    ) as ws:
         await ws.send(
             json.dumps(
                 {

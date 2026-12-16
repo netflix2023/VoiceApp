@@ -44,6 +44,7 @@ image = (
     secrets=[modal.Secret.from_name("voiceapp-secrets")],
     scaledown_window=120,
     timeout=3600,
+    enable_memory_snapshot=True,
 )
 @modal.concurrent(max_inputs=10)
 @modal.asgi_app()
@@ -51,3 +52,4 @@ def web() -> FastAPI:
     from voice.server import create_app
 
     return create_app()
+
