@@ -1,8 +1,32 @@
 package com.voice.shell.service
 
+import com.voice.shell.audio.AudioInputRoute
+import com.voice.shell.wake.ShellMode
+import com.voice.shell.wake.VoicePhase
+import kotlinx.coroutines.flow.StateFlow
+
+data class ShellState(
+    val isServiceRunning: Boolean = false,
+    val mode: ShellMode = ShellMode.IDLE_WAKE,
+    val phase: VoicePhase = VoicePhase.IDLE,
+    val activeInput: AudioInputRoute = AudioInputRoute(),
+    val isCapturing: Boolean = false,
+    val isMediaDucked: Boolean = false,
+    val vadLevel: Float = 0f,
+    val lastError: String? = null,
+)
+
 /**
- * Coordinates voice session lifecycle and background execution.
+ * Public facade exposed by [VoiceForegroundService] (via Binder) to UI and accessibility layers.
+ * Owns lifecycle coordination across audio capture, audio feedback, wake detection, and mode state.
  */
-class VoiceServiceController {
-    // TODO: Implement foreground service / session orchestration
+interface VoiceServiceController {
+    val state: StateFlow<ShellState>
+
+    suspend fun startSession(mode: ShellMode = ShellMode.IDLE_WAKE): Result<Unit>
+    suspend fun stopSession()
+    suspend fun setMode(mode: ShellMode)
+    suspend fun setPushToTalk(active: Boolean)
+    fun triggerBargeIn()
+    fun release()
 }

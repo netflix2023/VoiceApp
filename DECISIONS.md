@@ -76,3 +76,21 @@ _Record every non-trivial choice, why it was made, and how to reverse it later._
 - **Choice:** Add `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_MICROPHONE`, `BLUETOOTH_CONNECT`, and `POST_NOTIFICATIONS` alongside `RECORD_AUDIO`/`INTERNET` in Task 2, while deferring `<service android:name=".service.VoiceForegroundService" ... />` until `VoiceForegroundService` is created in Task 3.
 - **Why:** Keeps `AndroidManifest.xml` free of unresolved class references while ensuring audio permission checks and manifest merger remain valid.
 - **Reversible:** Yes — Task 3 registers the service entry.
+
+---
+
+## DEC-009: Dependency-Free Pluggable `WakeWordEngine` for Task 3
+- **Date:** 2026-12-16
+- **Status:** Accepted
+- **Choice:** Implement `WakeDetector` via `WakeWordEngine` using a pluggable `WakeFrameScorer` interface and a lightweight 16 kHz RMS speech-onset scorer fed from the single active `AudioCaptureDriver` stream (`IDLE_WAKE`), rather than bundling Porcupine or openWakeWord yet.
+- **Why:** Avoids SDK/AccessKey/ONNX setup friction before Task 4's Galaxy S25 loopback verification and prevents competing `AudioRecord` instances on Android 14–16.
+- **Reversible:** Yes — swap in a Porcupine or openWakeWord `WakeFrameScorer` without changing `VoiceForegroundService` or `WakeDetector`.
+
+---
+
+## DEC-010: `VoiceForegroundService` Notification, Haptics & `VIBRATE` Permission
+- **Date:** 2026-12-16
+- **Status:** Accepted
+- **Choice:** Register `VoiceForegroundService` (`foregroundServiceType="microphone"`), add `android.permission.VIBRATE`, expose **Stop** and **Silent/Wake** notification actions, and trigger `VibrationEffect` haptics on `LISTENING`, `CONFIRM_NEEDED`, and `ERROR` (suppressing `LISTENING` in `SILENT` mode while keeping `CONFIRM_NEEDED` and `ERROR` haptics active).
+- **Why:** Required for Android 14–16 background mic survival, quick lock-screen control, and non-audible safety alerts in Silent Mode.
+- **Reversible:** Yes — encapsulated inside `VoiceForegroundService`.

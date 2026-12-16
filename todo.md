@@ -17,10 +17,10 @@
   - *Break Checkpoint 2:* Completed — stopped after `AudioContractsTest` (9/9) + `AndroidAudioDriversTest` (9/9) passed on `feat/phase1-audio-shell`
 
 ### Section: Service & Wake State (`service/`, `wake/`)
-- [ ] **Task 3 — Foreground Service & State Machine**
-  - [ ] **Subtask 3.1:** Define `VoiceServiceController` + `WakeDetector` interfaces and unit tests
-  - [ ] **Subtask 3.2:** Implement `VoiceForegroundService` (`foregroundServiceType="microphone"`, notification, haptics) and `WakeWordEngine` + `ModeStateMachine`
-  - *Break Checkpoint 3:* Stop after Task 3 passes tests
+- [x] **Task 3 — Foreground Service & State Machine**
+  - [x] **Subtask 3.1:** Define `VoiceServiceController` + `WakeDetector` interfaces and unit tests
+  - [x] **Subtask 3.2:** Implement `VoiceForegroundService` (`foregroundServiceType="microphone"`, notification, haptics) and `WakeWordEngine` + `ModeStateMachine`
+  - *Break Checkpoint 3:* Completed — stopped after 28/28 unit tests passed on `feat/phase1-audio-shell`
 
 ### Section: Transport (`network/` — Phase 1/2 Bridge)
 - [ ] Define `VoiceTransport` interface and implement `OkHttpVoiceTransport` (WebSocket over Tailscale, auto-reconnect backoff, binary/JSON framing)

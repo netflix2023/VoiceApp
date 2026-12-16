@@ -16,3 +16,8 @@
   - Added Phase 1 permissions (`FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_MICROPHONE`, `BLUETOOTH_CONNECT`, `POST_NOTIFICATIONS`) to `AndroidManifest.xml`, deferring `<service>` registration to Task 3 (`DEC-008`).
   - Implemented `AndroidAudioCaptureDriver` (`VOICE_COMMUNICATION`, 32 ms / 1,024-byte frame assembly across partial reads, hardware AEC/NS/AGC, Bluetooth BLE/SCO input routing) and `AndroidAudioFeedbackDriver` (`SoundPool` cues, `AudioManager` transient media ducking, `AudioTrack` PCM streaming with immediate `pause()` + `flush()` on `stopPlayback()`).
   - Added `AndroidAudioDriversTest.kt` and verified all 18 JVM unit tests (`AudioContractsTest` 9/9 + `AndroidAudioDriversTest` 9/9) pass via `./gradlew testDebugUnitTest --no-daemon`.
+- **Task 3 — Foreground Service & State Machine (`wake/`, `service/`, `AndroidManifest.xml`):**
+  - Added `WakeDetector`, `WakeWordEngine` (dependency-free `EnergyOnsetWakeScorer` + pluggable `WakeFrameScorer`), and `ModeStateMachine` (`ShellMode`: `IDLE_WAKE`, `PUSH_TO_TALK`, `LIVE`, `SILENT`; `VoicePhase`, `ModeEvent`, `ModeState`) (`DEC-009`).
+  - Defined `VoiceServiceController` + `ShellState` and implemented `VoiceForegroundService` (`microphone` foreground service, ongoing notification with **Stop** and **Silent/Wake** actions, `VibrationEffect` haptics, and `VoiceSessionOrchestrator` wiring audio/wake/haptics across lock-screen `IDLE_WAKE`) (`DEC-010`).
+  - Added `android.permission.VIBRATE` and registered `.service.VoiceForegroundService` in `AndroidManifest.xml`, plus notification labels in `strings.xml`.
+  - Added `WakeAndModeTests.kt` (5 tests) and `VoiceServiceControllerTest.kt` (5 tests); verified all 28 JVM unit tests pass via `./gradlew testDebugUnitTest --no-daemon`.
