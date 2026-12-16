@@ -130,3 +130,21 @@ _Record every non-trivial choice, why it was made, and how to reverse it later._
 - **Choice:** Use `AudioAttributes.USAGE_MEDIA` for `AudioTrack`/`SoundPool` (instead of `USAGE_ASSISTANT`, which Samsung One UI mapped to muted stream `11` on speaker), apply a `3.0x` (`+9.5 dB`) clamped PCM preamp on hardware mic reads, map `vadLevel` perceptually (`-48..-6 dBFS`), and update the foreground notification only on mode/phase/route transitions (not 31 Hz `vadLevel` updates).
 - **Why:** S10 Lite `dumpsys media.audio_flinger` showed `STREAM_ASSISTANT` (`11`) at `-inf dB` on speaker, Bluetooth SCO speech below `8%` linear RMS, and 32 ms `notify()` spam in `logcat`.
 - **Reversible:** Yes — adjust `DEFAULT_INPUT_GAIN` or `AudioAttributes` usage in `audio/`.
+
+---
+
+## DEC-015: Modal (`wss://`) as Primary Python Backend Host
+- **Date:** 2026-12-16
+- **Status:** Accepted
+- **Choice:** Target **Modal** (`wss://`) as the primary Python voice backend host (with local hosting over Tailscale/LAN optional/deferred), keeping `VoiceTransport` URL-agnostic (`wss://` or `ws://`) with a 20s OkHttp WebSocket `pingInterval` and exponential backoff reconnect (`1s..30s`).
+- **Why:** Handles Modal cloud proxy idle timeouts and container cold starts cleanly while remaining compatible with local `ws://` servers if needed later.
+- **Reversible:** Yes — pass any `ws://` or `wss://` endpoint to `VoiceTransport.connect(serverUrl)`.
+
+---
+
+## DEC-016: `OkHttp` + `kotlinx-serialization-json` + Exact `shared/protocol.md` Wire Strings
+- **Date:** 2026-12-16
+- **Status:** Accepted
+- **Choice:** Add `com.squareup.okhttp3:okhttp:4.12.0`, `com.squareup.okhttp3:mockwebserver:4.12.0` (`testImplementation`), and `org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3`; remove unused `VoiceNetworkClient.kt`; preserve `shared/protocol.md`'s exact wire `"type"` strings (`state.changed`, `audio.stop`, `session.stop`, `barge_in`, etc.); and allow any non-empty 16-bit aligned PCM chunk (`size % 2 == 0`, 1,024 bytes default) in `sendAudio`.
+- **Why:** Prevents protocol drift between Android and Phase 2 Python backend, keeps OkHttp types encapsulated inside `com.voice.shell.network`, and enables deterministic JVM WebSocket tests via `MockWebServer`.
+- **Reversible:** Yes — encapsulated behind `VoiceTransport`.
