@@ -5,8 +5,8 @@
 ## Phase 1: Android Phone Shell ("Ears & Mouth")
 - [x] **Branch `feat/phase1-audio-shell`** — Audio I/O, Foreground Service, Wake/Mode State & Diagnostic Loopback
   - **Branch Todo:** [`todos/feat-phase1-audio-shell.md`](todos/feat-phase1-audio-shell.md) *(Completed & merged into `master`)*
-- [ ] **Branch `feat/phase1-network-transport`** — Phase 1/2 WebSocket Bridge (`network/`)
-  - Define `VoiceTransport` interface and implement `OkHttpVoiceTransport` (WebSocket over Tailscale, auto-reconnect backoff, binary/JSON framing)
+- [x] **Branch `feat/phase1-network-transport`** — Phase 1/2 WebSocket Bridge (`network/`)
+  - **Branch Todo:** [`todos/feat-phase1-network-transport.md`](todos/feat-phase1-network-transport.md) *(Completed on branch — ready for review/merge before wiring into service or Phase 2)*
 
 ## Phase 2: Python Voice Brain (`python-server/`)
 - [ ] **Branch `feat/phase2-voice-brain`** *(create `todos/feat-phase2-voice-brain.md` when starting)*

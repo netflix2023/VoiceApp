@@ -184,3 +184,21 @@ _Record every non-trivial choice, why it was made, and how to reverse it later._
 - **Choice:** Expose `voice.server:create_app` on Modal via `python-server/modal_app.py` (`modal.App("voiceapp-server")`, `debian_slim` Python 3.12, `@modal.concurrent(max_inputs=10)`, `scaledown_window=120`, `timeout=3600`, `modal.Secret.from_name("voiceapp-secrets")`).
 - **Why:** Provides a persistent `wss://` endpoint for the Android client without requiring local port forwarding or Tailscale server uptime while keeping container scale-down automatic.
 - **Reversible:** Yes — run `uvicorn voice.server:create_app --factory` locally/over Tailscale anytime.
+
+---
+
+## DEC-015: Modal (`wss://`) as Primary Python Backend Host
+- **Date:** 2026-12-16
+- **Status:** Accepted
+- **Choice:** Target **Modal** (`wss://`) as the primary Python voice backend host (with local hosting over Tailscale/LAN optional/deferred), keeping `VoiceTransport` URL-agnostic (`wss://` or `ws://`) with a 20s OkHttp WebSocket `pingInterval` and exponential backoff reconnect (`1s..30s`).
+- **Why:** Handles Modal cloud proxy idle timeouts and container cold starts cleanly while remaining compatible with local `ws://` servers if needed later.
+- **Reversible:** Yes — pass any `ws://` or `wss://` endpoint to `VoiceTransport.connect(serverUrl)`.
+
+---
+
+## DEC-016: `OkHttp` + `kotlinx-serialization-json` + Exact `shared/protocol.md` Wire Strings
+- **Date:** 2026-12-16
+- **Status:** Accepted
+- **Choice:** Add `com.squareup.okhttp3:okhttp:4.12.0`, `com.squareup.okhttp3:mockwebserver:4.12.0` (`testImplementation`), and `org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3`; remove unused `VoiceNetworkClient.kt`; preserve `shared/protocol.md`'s exact wire `"type"` strings (`state.changed`, `audio.stop`, `session.stop`, `barge_in`, etc.); and allow any non-empty 16-bit aligned PCM chunk (`size % 2 == 0`, 1,024 bytes default) in `sendAudio`.
+- **Why:** Prevents protocol drift between Android and Phase 2 Python backend, keeps OkHttp types encapsulated inside `com.voice.shell.network`, and enables deterministic JVM WebSocket tests via `MockWebServer`.
+- **Reversible:** Yes — encapsulated behind `VoiceTransport`.
