@@ -68,6 +68,12 @@ internal object ProtocolJsonCodec {
                 put("mode", event.mode)
             }
 
+            is ClientEvent.VoiceSet -> "voice.set" to buildJsonObject {
+                put("voice_id", event.voiceId)
+            }
+
+            is ClientEvent.EndOfUtterance -> "end_of_utterance" to buildJsonObject {}
+
             is ClientEvent.BargeIn -> "barge_in" to buildJsonObject {
                 put("source", event.source)
             }
@@ -125,7 +131,31 @@ internal object ProtocolJsonCodec {
             )
 
             "audio.stop" -> ServerMessage.AudioStop(
-                reason = payload.requireString("reason"),
+                reason = payload["reason"]?.jsonPrimitive?.contentOrNull ?: "cancel",
+                id = id,
+            )
+
+            "cue.play" -> ServerMessage.CuePlay(
+                cue = payload.requireString("cue"),
+                id = id,
+            )
+
+            "thinking.status" -> ServerMessage.ThinkingStatus(
+                summary = payload.requireString("summary"),
+                id = id,
+            )
+
+            "voice.changed" -> {
+                val voiceId = payload.requireString("voice_id")
+                ServerMessage.VoiceChanged(
+                    voiceId = voiceId,
+                    name = payload["name"]?.jsonPrimitive?.contentOrNull ?: voiceId,
+                    id = id,
+                )
+            }
+
+            "mode.changed" -> ServerMessage.ModeChanged(
+                mode = payload.requireString("mode"),
                 id = id,
             )
 
@@ -219,15 +249,17 @@ class OkHttpVoiceTransport internal constructor(
 
     private var activeSocket: WebSocket? = null
     private var activeUrl: String? = null
+    private var activeAuthToken: String? = null
     private var connectionGeneration: Long = 0L
     private var reconnectAttempt: Int = 0
     private var reconnectJob: Job? = null
     private var manualDisconnect: Boolean = false
     private var released: Boolean = false
 
-    override fun connect(serverUrl: String) {
+    override fun connect(serverUrl: String, authToken: String?) {
+        val cleanToken = authToken?.trim()?.takeIf { it.isNotEmpty() }
         val request = try {
-            Request.Builder().url(serverUrl).build()
+            buildRequest(serverUrl, cleanToken)
         } catch (e: IllegalArgumentException) {
             _incoming.tryEmit(
                 ServerMessage.Error(
@@ -244,6 +276,7 @@ class OkHttpVoiceTransport internal constructor(
             if (released) return
             manualDisconnect = false
             activeUrl = serverUrl
+            activeAuthToken = cleanToken
             reconnectAttempt = 0
             reconnectJob?.cancel()
             reconnectJob = null
@@ -264,6 +297,7 @@ class OkHttpVoiceTransport internal constructor(
             reconnectAttempt = 0
             reconnectJob?.cancel()
             reconnectJob = null
+            activeAuthToken = null
             socketToClose = activeSocket
             activeSocket = null
             _connectionState.value = ConnectionState.DISCONNECTED
@@ -316,7 +350,7 @@ class OkHttpVoiceTransport internal constructor(
             synchronized(lock) {
                 if (released || manualDisconnect || generation != connectionGeneration) return@synchronized
                 val url = activeUrl ?: return@synchronized
-                val request = runCatching { Request.Builder().url(url).build() }.getOrNull() ?: return@synchronized
+                val request = runCatching { buildRequest(url, activeAuthToken) }.getOrNull() ?: return@synchronized
                 val nextGen = ++connectionGeneration
                 _connectionState.value = ConnectionState.CONNECTING
                 activeSocket = client.newWebSocket(request, SocketListener(nextGen))
@@ -383,10 +417,20 @@ class OkHttpVoiceTransport internal constructor(
         }
     }
 
+    private fun buildRequest(url: String, authToken: String?): Request =
+        Request.Builder()
+            .url(url)
+            .apply {
+                if (!authToken.isNullOrBlank()) {
+                    header("Authorization", "Bearer $authToken")
+                }
+            }
+            .build()
+
     companion object {
         private const val NORMAL_CLOSURE_CODE = 1000
         private const val KEEP_ALIVE_PING_SECONDS = 20L
-        private const val CONNECT_TIMEOUT_SECONDS = 15L
+        private const val CONNECT_TIMEOUT_SECONDS = 60L
         const val DEFAULT_BACKOFF_BASE_MS = 1_000L
         const val DEFAULT_BACKOFF_MAX_MS = 30_000L
 

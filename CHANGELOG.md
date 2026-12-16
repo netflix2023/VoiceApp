@@ -1,6 +1,10 @@
 # Changelog
 
 ## 2026-12-16
+- **Phase 1–2 Bridge Task 1 — Wire Protocol Harmonization & Backend Hardening (`feat/phase1-2-voice-bridge`):**
+  - Updated `shared/protocol.md` and `python-server/voice/` (`protocol.py`, `session.py`, `pipeline.py`, `server.py`) so server outputs emit canonical dotted events (`state.changed`, `audio.stop`, `cue.play`, `thinking.status`, `voice.changed`, `mode.changed`, `session.ready`, `transcript.partial`, `transcript.final`, `error`, `pong`) while keeping incoming uppercase aliases.
+  - Added Android mode mapping (`idle_wake`, `push_to_talk`, `live`, `silent`) + `"default"` voice resolution, `text.input` → `LLMMessagesAppendFrame` with TTS suppression in `SILENT` mode, `IDLE`/`SILENT` binary PCM gating before STT, idempotent `barge_in`, `asyncio.to_thread` Neon offloading, per-connection `LLMContext` isolation, and non-disconnecting `_idle_watchdog` (`tests/` + `loopback_cli.py` updated, `py_compile` clean).
+  - Updated `VoiceTransport.kt`, `OkHttpVoiceTransport.kt`, and `VoiceTransportTest.kt` for `Authorization: Bearer` header injection (preserved on reconnect), `60s` Modal cold-start connect timeout, `"assistant"` default voice, `VoiceSet`/`EndOfUtterance`, and typed decoding of `CuePlay`/`ThinkingStatus`/`VoiceChanged`/`ModeChanged`; verified 44/44 Android unit tests passing (`DEC-017` logged).
 - **Modal Serverless Verification & Cold-Start/Auth Hardening:**
   - Diagnosed Modal `HTTP 403` (`voiceapp-secrets` placeholder `<VOICEAPP_TOKEN>` + pre-accept close), stripped whitespace tokens in `voice/server.py`, added `open_timeout=60` to `tests/loopback_cli.py`, enabled `enable_memory_snapshot=True` in `modal_app.py`, and synced `voiceapp-secrets` from `.env`.
   - Redeployed `modal_app.py` and verified 31/31 `pytest` tests plus live `wss://neftalibautista1415--voiceapp-server-web.us-east.modal.run/ws/voice` loopback (`313,344` PCM bytes returned to `.tmp/out.wav`).

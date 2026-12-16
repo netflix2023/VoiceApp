@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 import os
@@ -13,7 +14,10 @@ from pipecat.frames.frames import (
     EndFrame,
     Frame,
     InputAudioRawFrame,
+    InterimTranscriptionFrame,
     InterruptionFrame,
+    LLMFullResponseEndFrame,
+    LLMMessagesAppendFrame,
     LLMTextFrame,
     OutputAudioRawFrame,
     OutputTransportMessageFrame,
@@ -50,6 +54,7 @@ from voice.protocol import (
     AudioCue,
     ClientEvent,
     ClientEventType,
+    OperatingMode,
     ServerEvent,
     ServerEventType,
     SessionState,
@@ -73,6 +78,7 @@ class VoiceAppFrameSerializer(FrameSerializer):
         on_events: EventEmitter | None = None,
         on_fatal_error: Callable[[], Awaitable[None]] | None = None,
         on_session_activated: Callable[[], Awaitable[list[ServerEvent]]] | None = None,
+        memory_store: MemoryStore | None = None,
     ) -> None:
         super().__init__(
             FrameSerializer.InputParams(
@@ -84,11 +90,14 @@ class VoiceAppFrameSerializer(FrameSerializer):
         self._on_events = on_events
         self._on_fatal_error = on_fatal_error
         self._on_session_activated = on_session_activated
+        self._memory_store = memory_store
 
     async def serialize(self, frame: Frame) -> str | bytes | None:
         if self.should_ignore_frame(frame):
             return None
         if isinstance(frame, OutputAudioRawFrame):
+            if self._session.mode == OperatingMode.SILENT:
+                return None
             return await self._resample_audio_out(frame)
         if isinstance(
             frame, (OutputTransportMessageFrame, OutputTransportMessageUrgentFrame)
@@ -105,6 +114,11 @@ class VoiceAppFrameSerializer(FrameSerializer):
                 self._session.reset_errors()
                 if events and self._on_events is not None:
                     await self._on_events(events)
+                if (
+                    self._session.state == SessionState.IDLE
+                    or self._session.mode == OperatingMode.SILENT
+                ):
+                    return None
                 return InputAudioRawFrame(
                     audio=data, sample_rate=SAMPLE_RATE, num_channels=CHANNELS
                 )
@@ -125,21 +139,37 @@ class VoiceAppFrameSerializer(FrameSerializer):
             await self._on_events(events)
 
         if (
-            event.type in {ClientEventType.SESSION_START, ClientEventType.WAKE_TRIGGERED}
+            event.type == ClientEventType.SESSION_START
             and self._on_session_activated is not None
         ):
             memory_events = await self._on_session_activated()
             if memory_events and self._on_events is not None:
                 await self._on_events(memory_events)
 
+        if event.type == ClientEventType.TEXT_INPUT:
+            clean_text = str(event.payload["text"]).strip()
+            if self._memory_store is not None:
+                await asyncio.to_thread(
+                    self._memory_store.append_turn,
+                    self._session.session_id,
+                    "user",
+                    clean_text,
+                )
+            return LLMMessagesAppendFrame(
+                messages=[{"role": "user", "content": clean_text}],
+                run_llm=True,
+            )
+
         if event.type == ClientEventType.BARGE_IN:
             return InterruptionFrame()
-        if event.type == ClientEventType.SET_VOICE:
+        if event.type == ClientEventType.MODE_SET and self._session.mode == OperatingMode.SILENT:
+            return InterruptionFrame()
+        if event.type == ClientEventType.VOICE_SET:
             profile = self._session.config.get_voice(self._session.voice_id)
             return TTSUpdateSettingsFrame(
                 settings={"voice": profile.provider_voice_id}
             )
-        if event.type == ClientEventType.SESSION_END:
+        if event.type == ClientEventType.SESSION_STOP:
             return EndFrame()
         return None
 
@@ -150,7 +180,7 @@ class VoiceAppFrameSerializer(FrameSerializer):
                 [
                     ServerEvent(
                         type=ServerEventType.ERROR,
-                        payload={"code": code, "message": message},
+                        payload={"code": code, "message": message, "recoverable": True},
                     )
                 ]
             )
@@ -159,7 +189,7 @@ class VoiceAppFrameSerializer(FrameSerializer):
 
 
 class SessionBridgeProcessor(FrameProcessor):
-    """Synchronizes Pipecat frames with VoiceSessionManager and optional MemoryStore."""
+    """Synchronizes Pipecat frames with VoiceSessionManager, transcripts, and MemoryStore."""
 
     def __init__(
         self,
@@ -170,40 +200,125 @@ class SessionBridgeProcessor(FrameProcessor):
         self._session = session
         self._memory_store = memory_store
         self._assistant_buffer: list[str] = []
+        self._bg_tasks: set[asyncio.Task[None]] = set()
 
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)
 
-        if isinstance(frame, TranscriptionFrame) and frame.text.strip():
+        if isinstance(frame, InterimTranscriptionFrame) and frame.text.strip():
+            await self._push_events(
+                [
+                    ServerEvent(
+                        type=ServerEventType.TRANSCRIPT_PARTIAL,
+                        payload={"role": "user", "text": frame.text.strip()},
+                    )
+                ]
+            )
+        elif isinstance(frame, TranscriptionFrame) and frame.text.strip():
+            clean_text = frame.text.strip()
             self._session.record_user_activity()
-            if self._memory_store is not None:
-                self._memory_store.append_turn(
-                    self._session.session_id, "user", frame.text.strip()
-                )
+            self._schedule_turn_write("user", clean_text, truncated=False)
+            await self._push_events(
+                [
+                    ServerEvent(
+                        type=ServerEventType.TRANSCRIPT_FINAL,
+                        payload={"role": "user", "text": clean_text},
+                    )
+                ]
+            )
         elif isinstance(frame, LLMTextFrame) and frame.text:
             self._assistant_buffer.append(frame.text)
+            partial = "".join(self._assistant_buffer).strip()
+            if partial:
+                await self._push_events(
+                    [
+                        ServerEvent(
+                            type=ServerEventType.TRANSCRIPT_PARTIAL,
+                            payload={"role": "assistant", "text": partial},
+                        )
+                    ]
+                )
+        elif isinstance(frame, LLMFullResponseEndFrame):
+            if self._session.mode == OperatingMode.SILENT:
+                await self._emit_silent_response_end()
         elif isinstance(frame, UserStoppedSpeakingFrame):
-            self._session.record_user_activity()
-            await self._emit_user_stopped()
+            if self._session.mode != OperatingMode.SILENT:
+                self._session.record_user_activity()
+                await self._emit_user_stopped()
         elif isinstance(frame, BotStartedSpeakingFrame):
-            await self._emit_bot_started()
+            if self._session.mode != OperatingMode.SILENT:
+                await self._emit_bot_started()
         elif isinstance(frame, (UserStartedSpeakingFrame, InterruptionFrame)):
             self._session.record_user_activity()
-            self._flush_assistant_turn(truncated=True)
-            await self._emit_barge_in_if_speaking()
+            interrupted_text = self._flush_assistant_turn(truncated=True)
+            events: list[ServerEvent] = []
+            if interrupted_text:
+                events.append(
+                    ServerEvent(
+                        type=ServerEventType.TRANSCRIPT_FINAL,
+                        payload={"role": "assistant", "text": interrupted_text},
+                    )
+                )
+            events.extend(self._collect_barge_in_events())
+            if events:
+                await self._push_events(events)
         elif isinstance(frame, BotStoppedSpeakingFrame):
-            self._flush_assistant_turn(truncated=False)
-            await self._emit_bot_stopped()
+            if self._session.mode != OperatingMode.SILENT:
+                await self._emit_bot_stopped()
 
         await self.push_frame(frame, direction)
 
-    def _flush_assistant_turn(self, truncated: bool) -> None:
+    def _schedule_turn_write(
+        self, role: str, text: str, truncated: bool = False
+    ) -> None:
+        if self._memory_store is None:
+            return
+        store = self._memory_store
+        session_id = self._session.session_id
+
+        async def write_async() -> None:
+            try:
+                await asyncio.to_thread(
+                    store.append_turn, session_id, role, text, truncated=truncated
+                )
+            except Exception as exc:
+                logger.warning("Async append_turn failed (%s).", exc)
+
+        try:
+            loop = asyncio.get_running_loop()
+            task = loop.create_task(write_async())
+            self._bg_tasks.add(task)
+            task.add_done_callback(self._bg_tasks.discard)
+        except RuntimeError:
+            store.append_turn(session_id, role, text, truncated=truncated)
+
+    def _flush_assistant_turn(self, truncated: bool) -> str:
         text = "".join(self._assistant_buffer).strip()
         self._assistant_buffer.clear()
-        if text and self._memory_store is not None:
-            self._memory_store.append_turn(
-                self._session.session_id, "assistant", text, truncated=truncated
+        if text:
+            self._schedule_turn_write("assistant", text, truncated=truncated)
+        return text
+
+    async def _emit_silent_response_end(self) -> None:
+        final_text = self._flush_assistant_turn(truncated=False)
+        events: list[ServerEvent] = []
+        if final_text:
+            events.append(
+                ServerEvent(
+                    type=ServerEventType.TRANSCRIPT_FINAL,
+                    payload={"role": "assistant", "text": final_text},
+                )
             )
+        if self._session.state != SessionState.IDLE:
+            self._session.state = SessionState.IDLE
+            events.append(
+                ServerEvent(
+                    type=ServerEventType.STATE_CHANGED,
+                    payload={"state": self._session.state},
+                )
+            )
+        if events:
+            await self._push_events(events)
 
     async def _emit_user_stopped(self) -> None:
         if self._session.state != SessionState.LISTENING:
@@ -228,18 +343,26 @@ class SessionBridgeProcessor(FrameProcessor):
             events = self._session.start_speaking()
             await self._push_events(events)
 
-    async def _emit_barge_in_if_speaking(self) -> None:
+    def _collect_barge_in_events(self) -> list[ServerEvent]:
         if self._session.state != SessionState.SPEAKING:
-            return
-        events = self._session.handle_client_event(
+            return []
+        return self._session.handle_client_event(
             ClientEvent(type=ClientEventType.BARGE_IN)
         )
-        await self._push_events(events)
 
     async def _emit_bot_stopped(self) -> None:
         if self._session.state != SessionState.SPEAKING:
             return
-        events = self._session.finish_speaking()
+        final_text = self._flush_assistant_turn(truncated=False)
+        events: list[ServerEvent] = []
+        if final_text:
+            events.append(
+                ServerEvent(
+                    type=ServerEventType.TRANSCRIPT_FINAL,
+                    payload={"role": "assistant", "text": final_text},
+                )
+            )
+        events.extend(self._session.finish_speaking())
         events.append(
             ServerEvent(
                 type=ServerEventType.PLAY_CUE,
@@ -311,6 +434,21 @@ class VoicePipelineFactory:
         self, ws: WebSocket, session: VoiceSessionManager
     ) -> PipelineTask:
         """Assemble the Pipecat PipelineTask for one WebSocket voice connection."""
+        context = LLMContext(
+            messages=[
+                {
+                    "role": "system",
+                    "content": self.config.llm.system_prompt,
+                }
+            ]
+        )
+        self.active_context = context
+
+        hydrated_session_id: str | None = None
+        if session.state != SessionState.IDLE:
+            self._hydrate_context_sync(session, context, recall_query="user preferences")
+            hydrated_session_id = session.session_id
+
         async def emit_events(events: list[ServerEvent]) -> None:
             for evt in events:
                 await ws.send_text(evt.model_dump_json())
@@ -319,13 +457,18 @@ class VoicePipelineFactory:
             await ws.close(code=1008)
 
         async def activate_memory() -> list[ServerEvent]:
-            return await self.hydrate_session_memory(session)
+            nonlocal hydrated_session_id
+            if hydrated_session_id == session.session_id:
+                return []
+            hydrated_session_id = session.session_id
+            return await self.hydrate_session_memory(session, context=context)
 
         serializer = VoiceAppFrameSerializer(
             session=session,
             on_events=emit_events,
             on_fatal_error=close_on_errors,
             on_session_activated=activate_memory,
+            memory_store=self.memory_store,
         )
         audio_in_filter = self.create_audio_in_filter()
         transport = FastAPIWebsocketTransport(
@@ -356,16 +499,6 @@ class VoicePipelineFactory:
                 stop_secs=self.config.audio.vad.stop_secs,
             )
         )
-        context = LLMContext(
-            messages=[
-                {
-                    "role": "system",
-                    "content": self.config.llm.system_prompt,
-                }
-            ]
-        )
-        self.active_context = context
-        self._hydrate_context_sync(session, context, recall_query="user preferences")
         aggregator = LLMContextAggregatorPair(
             context,
             user_params=LLMUserAggregatorParams(vad_analyzer=vad),
@@ -401,12 +534,18 @@ class VoicePipelineFactory:
         self,
         session: VoiceSessionManager,
         recall_query: str = "user preferences and context",
+        context: LLMContext | None = None,
     ) -> list[ServerEvent]:
-        """Rehydrate SQLite recent turns + Pinecone memories into active_context."""
-        if self.memory_store is None or self.active_context is None:
+        """Hydrate per-connection context off the event loop using Neon turns + semantic recall."""
+        target_context = context if context is not None else self.active_context
+        if self.memory_store is None or target_context is None:
             return []
-        hits = self._hydrate_context_sync(
-            session, self.active_context, recall_query=recall_query
+
+        hits = await asyncio.to_thread(
+            self._hydrate_context_sync,
+            session,
+            target_context,
+            recall_query,
         )
         if not hits:
             return []

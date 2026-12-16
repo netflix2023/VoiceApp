@@ -16,7 +16,7 @@ sealed interface ClientEvent {
 
     data class SessionStart(
         val mode: String,
-        val voiceId: String = "default",
+        val voiceId: String = "assistant",
         val privateMode: Boolean = false,
         val sampleRateHz: Int = PcmAudioFormat.SAMPLE_RATE_HZ,
         val channels: Int = PcmAudioFormat.CHANNEL_COUNT,
@@ -35,6 +35,13 @@ sealed interface ClientEvent {
         val mode: String,
         override val id: String? = null,
     ) : ClientEvent
+
+    data class VoiceSet(
+        val voiceId: String,
+        override val id: String? = null,
+    ) : ClientEvent
+
+    data class EndOfUtterance(override val id: String? = null) : ClientEvent
 
     data class BargeIn(
         val source: String = "vad",
@@ -88,6 +95,27 @@ sealed interface ServerMessage {
         val id: String? = null,
     ) : ServerMessage
 
+    data class CuePlay(
+        val cue: String,
+        val id: String? = null,
+    ) : ServerMessage
+
+    data class ThinkingStatus(
+        val summary: String,
+        val id: String? = null,
+    ) : ServerMessage
+
+    data class VoiceChanged(
+        val voiceId: String,
+        val name: String = voiceId,
+        val id: String? = null,
+    ) : ServerMessage
+
+    data class ModeChanged(
+        val mode: String,
+        val id: String? = null,
+    ) : ServerMessage
+
     data class Transcript(
         val role: String,
         val text: String,
@@ -124,13 +152,13 @@ sealed interface ServerMessage {
 
 /**
  * Deep-module WebSocket transport contract (`wss://` Modal primary or `ws://` LAN/Tailscale).
- * Owns binary 16 kHz PCM framing, JSON envelope codec, exponential backoff reconnect, and lifecycle cleanup.
+ * Owns binary 16 kHz PCM framing, JSON envelope codec, optional Bearer auth, backoff reconnect, and cleanup.
  */
 interface VoiceTransport {
     val connectionState: StateFlow<ConnectionState>
     val incoming: Flow<ServerMessage>
 
-    fun connect(serverUrl: String)
+    fun connect(serverUrl: String, authToken: String? = null)
     fun disconnect()
     fun sendAudio(pcmFrame: ByteArray): Boolean
     fun sendEvent(event: ClientEvent): Boolean

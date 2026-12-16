@@ -48,13 +48,21 @@ def test_command_mode_full_lifecycle(app_config: AppConfig) -> None:
     assert session.state == SessionState.IDLE
     assert session.mode == OperatingMode.COMMAND
 
-    # IDLE -> LISTENING via WAKE_TRIGGERED
+    # IDLE -> LISTENING via WAKE_TRIGGERED (legacy alias) emits state.changed, cue.play, session.ready
     events = session.handle_client_event(
         ClientEvent(type=ClientEventType.WAKE_TRIGGERED, payload={"wake_word": "hey_jarvis"})
     )
     assert session.state == SessionState.LISTENING
-    assert [e.type for e in events] == [ServerEventType.STATE_CHANGED, ServerEventType.PLAY_CUE]
+    assert [e.type for e in events] == [
+        ServerEventType.STATE_CHANGED,
+        ServerEventType.PLAY_CUE,
+        ServerEventType.SESSION_READY,
+    ]
+    assert events[0].type.value == "state.changed"
+    assert events[1].type.value == "cue.play"
     assert events[1].payload["cue"] == AudioCue.LISTENING
+    assert events[2].payload["active_mode"] == OperatingMode.COMMAND
+    assert events[2].payload["voice_id"] == app_config.tts.default_voice
 
     # Accept realistic 1,024-byte 16 kHz PCM frame
     pcm = make_sine_pcm_frame()
@@ -97,10 +105,12 @@ def test_conversation_mode_returns_to_listening_and_barge_in_clears_audio(
     session.start_speaking()
     assert session.state == SessionState.SPEAKING
 
-    # Barge-in during SPEAKING must emit CLEAR_AUDIO first and return to LISTENING
+    # Barge-in during SPEAKING must emit audio.stop first and return to LISTENING
     events = session.handle_client_event(ClientEvent(type=ClientEventType.BARGE_IN))
     assert session.state == SessionState.LISTENING
-    assert events[0].type == ServerEventType.CLEAR_AUDIO
+    assert events[0].type == ServerEventType.AUDIO_STOP
+    assert events[0].type.value == "audio.stop"
+    assert events[0].payload["reason"] == "barge_in"
     assert events[1].type == ServerEventType.STATE_CHANGED
     assert events[1].payload["state"] == SessionState.LISTENING
     assert events[2].type == ServerEventType.PLAY_CUE
@@ -189,8 +199,8 @@ def test_synthetic_pcm_and_invalid_transition_edge_cases_continued(
 ) -> None:
     session = VoiceSessionManager(app_config)
 
-    with pytest.raises(ValueError, match="BARGE_IN"):
-        session.handle_client_event(ClientEvent(type=ClientEventType.BARGE_IN))
+    # Barge-in outside SPEAKING is an idempotent no-op (prevents race condition ERRORs)
+    assert session.handle_client_event(ClientEvent(type=ClientEventType.BARGE_IN)) == []
 
     # Valid 1,024-byte PCM frame in IDLE is silently ignored (continuous mic safety)
     assert session.handle_audio_frame(b"\x00" * FRAME_BYTES) == []
@@ -240,4 +250,58 @@ def test_conversation_mode_idle_timeout_emits_done_and_returns_idle(
     ]
     assert events[0].payload["cue"] == AudioCue.DONE
     assert events[1].payload["state"] == SessionState.IDLE
+
+
+def test_android_modes_default_voice_and_silent_text_input(app_config: AppConfig) -> None:
+    session = VoiceSessionManager(app_config)
+
+    # Android mode names map cleanly and "default" resolves to config default voice
+    events = session.handle_client_event(
+        ClientEvent(
+            type="session.start",  # type: ignore[arg-type]
+            payload={"mode": "idle_wake", "voice_id": "default"},
+        )
+    )
+    assert session.mode == OperatingMode.COMMAND
+    assert session.voice_id == app_config.tts.default_voice
+    assert session.state == SessionState.LISTENING
+    assert events[-1].type == ServerEventType.SESSION_READY
+
+    # Switch to push_to_talk, live, and silent modes via canonical mode.set
+    session.handle_client_event(ClientEvent(type="mode.set", payload={"mode": "push_to_talk"}))  # type: ignore[arg-type]
+    assert session.mode == OperatingMode.COMMAND
+
+    session.handle_client_event(ClientEvent(type="mode.set", payload={"mode": "live"}))  # type: ignore[arg-type]
+    assert session.mode == OperatingMode.CONVERSATION
+
+    silent_mode_events = session.handle_client_event(
+        ClientEvent(type="mode.set", payload={"mode": "silent"})  # type: ignore[arg-type]
+    )
+    assert session.mode == OperatingMode.SILENT
+    assert session.state == SessionState.IDLE
+    assert [e.type for e in silent_mode_events] == [
+        ServerEventType.MODE_CHANGED,
+        ServerEventType.STATE_CHANGED,
+    ]
+
+    # Binary PCM frames in SILENT mode are ignored
+    assert session.handle_audio_frame(b"\x00" * FRAME_BYTES) == []
+    assert session.frames_received == 0
+
+    # text.input transitions IDLE -> THINKING and emits transcript.final without audio cue in SILENT
+    text_events = session.handle_client_event(
+        ClientEvent(type="text.input", payload={"text": "Status check"})  # type: ignore[arg-type]
+    )
+    assert session.state == SessionState.THINKING
+    assert [e.type for e in text_events] == [
+        ServerEventType.TRANSCRIPT_FINAL,
+        ServerEventType.STATE_CHANGED,
+    ]
+    assert text_events[0].payload == {"role": "user", "text": "Status check"}
+    assert text_events[1].payload["state"] == SessionState.THINKING
+
+    with pytest.raises(ValueError, match="text.input"):
+        session.handle_client_event(
+            ClientEvent(type="text.input", payload={"text": "   "})  # type: ignore[arg-type]
+        )
 

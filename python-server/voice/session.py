@@ -13,7 +13,6 @@ from voice.protocol import (
     validate_pcm_frame,
 )
 
-
 MAX_CONSECUTIVE_ERRORS: int = 10
 
 
@@ -66,9 +65,9 @@ class VoiceSessionManager:
         self.consecutive_errors = 0
 
     def handle_audio_frame(self, frame: bytes) -> list[ServerEvent]:
-        """Validate a 1,024-byte PCM frame; accept in active states and ignore in IDLE."""
+        """Validate a 1,024-byte PCM frame; accept in active non-silent states and ignore in IDLE/SILENT."""
         validate_pcm_frame(frame)
-        if self.state == SessionState.IDLE:
+        if self.state == SessionState.IDLE or self.mode == OperatingMode.SILENT:
             return []
         self.frames_received += 1
         return []
@@ -76,13 +75,13 @@ class VoiceSessionManager:
     def handle_client_event(self, event: ClientEvent) -> list[ServerEvent]:
         """Process a validated ClientEvent and return resulting ServerEvents."""
         handlers = {
-            ClientEventType.WAKE_TRIGGERED: self._on_session_activate,
             ClientEventType.SESSION_START: self._on_session_activate,
             ClientEventType.END_OF_UTTERANCE: self._on_end_of_utterance,
             ClientEventType.BARGE_IN: self._on_barge_in,
-            ClientEventType.SET_VOICE: self._on_set_voice,
-            ClientEventType.SET_MODE: self._on_set_mode,
-            ClientEventType.SESSION_END: self._on_session_end,
+            ClientEventType.VOICE_SET: self._on_set_voice,
+            ClientEventType.MODE_SET: self._on_set_mode,
+            ClientEventType.TEXT_INPUT: self._on_text_input,
+            ClientEventType.SESSION_STOP: self._on_session_end,
             ClientEventType.PING: self._on_ping,
         }
         return handlers[event.type](event)
@@ -120,15 +119,15 @@ class VoiceSessionManager:
         ]
 
     def finish_speaking(self) -> list[ServerEvent]:
-        """Transition SPEAKING -> IDLE (command mode) or LISTENING (conversation mode)."""
+        """Transition SPEAKING -> IDLE (command/silent mode) or LISTENING (conversation mode)."""
         if self.state != SessionState.SPEAKING:
             raise ValueError(
                 f"Cannot finish speaking from state '{self.state.value}'"
             )
         next_state = (
-            SessionState.IDLE
-            if self.mode == OperatingMode.COMMAND
-            else SessionState.LISTENING
+            SessionState.LISTENING
+            if self.mode == OperatingMode.CONVERSATION
+            else SessionState.IDLE
         )
         self.state = next_state
         return [
@@ -139,79 +138,170 @@ class VoiceSessionManager:
         ]
 
     def _on_session_activate(self, event: ClientEvent) -> list[ServerEvent]:
-        if self.state != SessionState.IDLE:
-            raise ValueError(
-                f"Cannot handle {event.type.value} from state '{self.state.value}'"
-            )
-
+        was_speaking = self.state == SessionState.SPEAKING
         if "session_id" in event.payload and event.payload["session_id"]:
             self.session_id = str(event.payload["session_id"])
         if "mode" in event.payload:
             self.mode = self._parse_mode(event.payload["mode"])
-        if "voice_id" in event.payload:
-            profile = self.config.get_voice(str(event.payload["voice_id"]))
-            self.voice_id = profile.id
+        if "voice_id" in event.payload and event.payload["voice_id"]:
+            self.voice_id = self._resolve_voice_id(str(event.payload["voice_id"]))
 
-        self.state = SessionState.LISTENING
+        self.state = (
+            SessionState.IDLE
+            if self.mode == OperatingMode.SILENT
+            else SessionState.LISTENING
+        )
         self.record_user_activity()
-        return [
+
+        events: list[ServerEvent] = []
+        if was_speaking:
+            events.append(
+                ServerEvent(
+                    type=ServerEventType.AUDIO_STOP,
+                    id=event.id,
+                    payload={"reason": "cancel"},
+                )
+            )
+        events.append(
             ServerEvent(
                 type=ServerEventType.STATE_CHANGED,
                 id=event.id,
                 payload={"state": self.state},
-            ),
+            )
+        )
+        if self.mode != OperatingMode.SILENT:
+            events.append(
+                ServerEvent(
+                    type=ServerEventType.PLAY_CUE,
+                    id=event.id,
+                    payload={"cue": AudioCue.LISTENING},
+                )
+            )
+        events.append(
             ServerEvent(
-                type=ServerEventType.PLAY_CUE,
+                type=ServerEventType.SESSION_READY,
                 id=event.id,
-                payload={"cue": AudioCue.LISTENING},
-            ),
-        ]
+                payload={
+                    "session_id": self.session_id,
+                    "active_mode": self.mode,
+                    "voice_id": self.voice_id,
+                },
+            )
+        )
+        return events
 
     def _on_end_of_utterance(self, event: ClientEvent) -> list[ServerEvent]:
-        if self.state != SessionState.LISTENING:
+        if self.state == SessionState.IDLE:
             raise ValueError(
                 f"Cannot handle {event.type.value} from state '{self.state.value}'"
             )
+        if self.state != SessionState.LISTENING:
+            return []
         self.state = SessionState.THINKING
-        return [
+        events = [
             ServerEvent(
                 type=ServerEventType.STATE_CHANGED,
                 id=event.id,
                 payload={"state": self.state},
-            ),
-            ServerEvent(
-                type=ServerEventType.PLAY_CUE,
-                id=event.id,
-                payload={"cue": AudioCue.THINKING},
-            ),
+            )
         ]
+        if self.mode != OperatingMode.SILENT:
+            events.append(
+                ServerEvent(
+                    type=ServerEventType.PLAY_CUE,
+                    id=event.id,
+                    payload={"cue": AudioCue.THINKING},
+                )
+            )
+        return events
 
     def _on_barge_in(self, event: ClientEvent) -> list[ServerEvent]:
-        if self.state != SessionState.SPEAKING:
-            raise ValueError(
-                f"Cannot handle {event.type.value} from state '{self.state.value}'"
+        if self.state == SessionState.SPEAKING:
+            self.state = (
+                SessionState.IDLE
+                if self.mode == OperatingMode.SILENT
+                else SessionState.LISTENING
             )
-        self.state = SessionState.LISTENING
+            self.record_user_activity()
+            events = [
+                ServerEvent(
+                    type=ServerEventType.AUDIO_STOP,
+                    id=event.id,
+                    payload={"reason": "barge_in"},
+                ),
+                ServerEvent(
+                    type=ServerEventType.STATE_CHANGED,
+                    id=event.id,
+                    payload={"state": self.state},
+                ),
+            ]
+            if self.mode != OperatingMode.SILENT:
+                events.append(
+                    ServerEvent(
+                        type=ServerEventType.PLAY_CUE,
+                        id=event.id,
+                        payload={"cue": AudioCue.LISTENING},
+                    )
+                )
+            return events
+
+        if self.state in {SessionState.THINKING, SessionState.EXECUTING}:
+            self.state = (
+                SessionState.IDLE
+                if self.mode == OperatingMode.SILENT
+                else SessionState.LISTENING
+            )
+            self.record_user_activity()
+            return [
+                ServerEvent(
+                    type=ServerEventType.AUDIO_STOP,
+                    id=event.id,
+                    payload={"reason": "cancel"},
+                ),
+                ServerEvent(
+                    type=ServerEventType.STATE_CHANGED,
+                    id=event.id,
+                    payload={"state": self.state},
+                ),
+            ]
+
+        return []
+
+    def _on_text_input(self, event: ClientEvent) -> list[ServerEvent]:
+        raw_text = event.payload.get("text")
+        if not isinstance(raw_text, str) or not raw_text.strip():
+            raise ValueError("text.input requires non-empty payload.text")
+        clean_text = raw_text.strip()
         self.record_user_activity()
-        return [
-            ServerEvent(type=ServerEventType.CLEAR_AUDIO, id=event.id),
+        self.state = SessionState.THINKING
+        events = [
+            ServerEvent(
+                type=ServerEventType.TRANSCRIPT_FINAL,
+                id=event.id,
+                payload={"role": "user", "text": clean_text},
+            ),
             ServerEvent(
                 type=ServerEventType.STATE_CHANGED,
                 id=event.id,
                 payload={"state": self.state},
             ),
-            ServerEvent(
-                type=ServerEventType.PLAY_CUE,
-                id=event.id,
-                payload={"cue": AudioCue.LISTENING},
-            ),
         ]
+        if self.mode != OperatingMode.SILENT:
+            events.append(
+                ServerEvent(
+                    type=ServerEventType.PLAY_CUE,
+                    id=event.id,
+                    payload={"cue": AudioCue.THINKING},
+                )
+            )
+        return events
 
     def _on_set_voice(self, event: ClientEvent) -> list[ServerEvent]:
         voice_id = event.payload.get("voice_id")
-        if not isinstance(voice_id, str) or not voice_id:
-            raise ValueError("SET_VOICE requires non-empty payload.voice_id")
-        profile = self.config.get_voice(voice_id)
+        if not isinstance(voice_id, str) or not voice_id.strip():
+            raise ValueError("voice.set requires non-empty payload.voice_id")
+        resolved_id = self._resolve_voice_id(voice_id.strip())
+        profile = self.config.get_voice(resolved_id)
         self.voice_id = profile.id
         return [
             ServerEvent(
@@ -223,20 +313,46 @@ class VoiceSessionManager:
 
     def _on_set_mode(self, event: ClientEvent) -> list[ServerEvent]:
         mode = self._parse_mode(event.payload.get("mode"))
+        was_speaking = self.state == SessionState.SPEAKING
         self.mode = mode
         self.record_user_activity()
-        return [
+        events: list[ServerEvent] = [
             ServerEvent(
                 type=ServerEventType.MODE_CHANGED,
                 id=event.id,
                 payload={"mode": self.mode},
             )
         ]
+        if mode == OperatingMode.SILENT:
+            if was_speaking:
+                events.append(
+                    ServerEvent(
+                        type=ServerEventType.AUDIO_STOP,
+                        id=event.id,
+                        payload={"reason": "cancel"},
+                    )
+                )
+            if self.state != SessionState.IDLE:
+                self.state = SessionState.IDLE
+                events.append(
+                    ServerEvent(
+                        type=ServerEventType.STATE_CHANGED,
+                        id=event.id,
+                        payload={"state": self.state},
+                    )
+                )
+        return events
 
     def _on_session_end(self, event: ClientEvent) -> list[ServerEvent]:
         events: list[ServerEvent] = []
         if self.state == SessionState.SPEAKING:
-            events.append(ServerEvent(type=ServerEventType.CLEAR_AUDIO, id=event.id))
+            events.append(
+                ServerEvent(
+                    type=ServerEventType.AUDIO_STOP,
+                    id=event.id,
+                    payload={"reason": "cancel"},
+                )
+            )
         self.state = SessionState.IDLE
         events.append(
             ServerEvent(
@@ -250,12 +366,16 @@ class VoiceSessionManager:
     def _on_ping(self, event: ClientEvent) -> list[ServerEvent]:
         return [ServerEvent(type=ServerEventType.PONG, id=event.id)]
 
+    def _resolve_voice_id(self, raw_voice_id: str) -> str:
+        target = self.config.tts.default_voice if raw_voice_id == "default" else raw_voice_id
+        return self.config.get_voice(target).id
+
     @staticmethod
     def _parse_mode(raw_mode: object) -> OperatingMode:
-        if raw_mode == "live":
+        if raw_mode in {"idle_wake", "push_to_talk", "command"}:
+            return OperatingMode.COMMAND
+        if raw_mode in {"live", "conversation"}:
             return OperatingMode.CONVERSATION
-        try:
-            return OperatingMode(raw_mode)
-        except ValueError as exc:
-            raise ValueError(f"Invalid operating mode: {raw_mode!r}") from exc
-
+        if raw_mode == "silent":
+            return OperatingMode.SILENT
+        raise ValueError(f"Invalid operating mode: {raw_mode!r}")

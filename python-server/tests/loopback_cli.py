@@ -130,7 +130,7 @@ async def run_loopback(
                     events.append(parsed)
                     evt_type = parsed.get("type")
                     print(f"[rx] event={evt_type} payload={parsed.get('payload')}")
-                    if evt_type == "CLEAR_AUDIO":
+                    if evt_type in {"audio.stop", "CLEAR_AUDIO"}:
                         clear_audio_seen = True
 
         recv_task = asyncio.create_task(receiver())
@@ -234,7 +234,7 @@ async def run_live_mic(
                         parsed = json.loads(msg)
                         evt_type = parsed.get("type")
                         print(f"[rx] event={evt_type} payload={parsed.get('payload')}")
-                        if evt_type == "CLEAR_AUDIO":
+                        if evt_type in {"audio.stop", "CLEAR_AUDIO"}:
                             playback_buffer.clear()
 
             await asyncio.gather(sender(), receiver())
