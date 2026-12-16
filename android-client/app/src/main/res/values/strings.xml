@@ -1,3 +1,9 @@
 <resources>
     <string name="app_name">VoiceApp</string>
+    <string name="notification_channel_name">Voice Assistant Service</string>
+    <string name="notification_channel_description">Keeps microphone capture and wake detection active</string>
+    <string name="notification_title">VoiceApp Active</string>
+    <string name="notification_action_stop">Stop</string>
+    <string name="notification_action_silent">Silent</string>
+    <string name="notification_action_wake">Wake</string>
 </resources>

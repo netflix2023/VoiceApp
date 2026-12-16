@@ -2,7 +2,7 @@
 
 ## 0. Quick Navigation & Context Index (Read First — Do Not Scan Whole Repo)
 To conserve RAM/CPU on this host, read only the file needed for your current task:
-- **Active Sprint & Task Queue:** `todo.md` (Source of truth for what to work on next)
+- **Active Sprint & Branch Task Queues:** `todo.md` (Master phase/branch index) and `todos/<branch>.md` (Per-branch source of truth for what to work on next)
 - **Architectural & Workflow Decisions:** `DECISIONS.md` (Choices, rationale, and reversible tradeoffs)
 - **Completed Work:** `CHANGELOG.md`
 - **Past Mistakes & Lessons Learned:** `ERROR_LOG.md` (Check before modifying audio, FUSE paths, or Android services)
@@ -25,9 +25,9 @@ To conserve RAM/CPU on this host, read only the file needed for your current tas
 2. **ONE TASK AT A TIME:** Work on **one and only one** task from `todo.md` at a time unless explicitly instructed otherwise by Neftali.
 3. **HIERARCHICAL BREAKDOWN:** Break all work down strictly as:
    `Subtask -> Task -> Section -> Folder -> Branch`
-4. **STATE TRACKING (`todo.md`):**
-   - Continuously update `todo.md` in the repo root: mark active items `[/]` when starting and `[x]` when complete.
-   - Always leave `todo.md` clean so a distributed/subsequent agent can resume immediately without re-reading chat history.
+4. **STATE TRACKING (`todo.md` + `todos/<branch>.md`):**
+   - Keep `todo.md` as the master phase/branch index and maintain each branch's active task checklist in its own dedicated file `todos/<branch-with-hyphens>.md` (e.g. `todos/feat-phase1-audio-shell.md`) to avoid cross-branch task confusion and Git merge conflicts.
+   - Mark active items `[/]` when starting and `[x]` when complete, leaving the branch todo clean so any subsequent agent can resume immediately without re-reading chat history.
 5. **MEMORY & LEARNING LOGS:**
    - Append a concise entry to `CHANGELOG.md` upon completing each task.
    - Whenever a build fails, an assumption breaks, or a regression occurs, log the root cause and fix in `ERROR_LOG.md`.
@@ -83,7 +83,7 @@ When a prompt is underspecified, touches security/permissions, or introduces a n
 - [ ] Tests were written first and currently pass (including existing test suite).
 - [ ] Code adheres to KISS & Deep Module principles (minimal lines, clean separation).
 - [ ] Full type hints / Kotlin types are present.
-- [ ] `todo.md` updated (`[x]`), `CHANGELOG.md` updated, and any errors logged in `ERROR_LOG.md`.
+- [ ] Branch `todos/<branch>.md` (and `todo.md` index if phase/branch status changes) updated (`[x]`), `CHANGELOG.md` updated, and any errors logged in `ERROR_LOG.md`.
 - [ ] Local feature branch committed cleanly with zero regressions.
 
 ---
@@ -93,7 +93,8 @@ When a prompt is underspecified, touches security/permissions, or introduces a n
 VoiceApp/
 ├── AGENTS.md                  # This file: Agent rules, workflow & repo map
 ├── DECISIONS.md               # Architectural & workflow choices + rationale
-├── todo.md                    # Active sprint backlog & resume state
+├── todo.md                    # Master phase & branch index
+├── todos/                     # Per-branch active sprint task queues (todos/<branch>.md)
 ├── CHANGELOG.md               # Chronological record of completed tasks
 ├── ERROR_LOG.md               # Root-cause log of bugs, FUSE/ADB quirks & fixes
 ├── docs/
