@@ -1,0 +1,30 @@
+# Phase 2: Voice Pipeline & Brain — Sprint Queue
+> **Branch:** `feat/phase2-voice-pipeline` | **Folder:** `python-server/`
+
+## Task 1: Contracts, Config Loader & `/ws/voice` State Skeleton
+- [x] **1.1** Create `python-server/pyproject.toml` and local `.venv` (never on FUSE/Drive) with `fastapi`, `uvicorn`, `pydantic`, `pyyaml`, `python-dotenv`, `pytest`, `httpx`, `pytest-asyncio`.
+- [x] **1.2** Log proposed Phase 2 control events (`WAKE_TRIGGERED`, `SESSION_START`, `SET_VOICE`, `SET_MODE`) in `DECISIONS.md` (keep `shared/protocol.md` read-only).
+- [x] **1.3** Implement `config/models.yaml` (Deepgram Nova-3, Cartesia Sonic with 3 voice profiles, Gemini/OpenRouter OpenAI-compatible LLM, Pinecone index) and `config/loader.py`.
+- [x] **1.4** Implement `voice/protocol.py` (16 kHz / 32 ms / 1,024-byte constants + Pydantic event models) and `voice/session.py` (`VoiceSessionManager` state machine).
+- [x] **1.5** Implement `voice/server.py` (`/health` + `/ws/voice` skeleton handling JSON control events and validating 1,024-byte PCM frames).
+- [x] **1.6** Write & pass unit + FastAPI WebSocket tests (`tests/test_config.py`, `tests/test_session.py`, `tests/test_server_ws.py`) covering valid/malformed JSON, oversized/empty PCM frames, and barge-in `CLEAR_AUDIO` emission.
+- [x] **Break Checkpoint 1:** Stop, update `todo.md` / `CHANGELOG.md` / `DECISIONS.md`, commit locally, and present test results to Neftali before starting Task 2.
+
+## Task 2: Pipecat Voice Loop & Local WAV Loopback Harness
+- [x] **2.1** Add `pipecat-ai` (with Silero VAD, Deepgram, Cartesia, OpenAI extras) to `pyproject.toml` and local `.venv`.
+- [x] **2.2** Implement `voice/pipeline.py` (`VoicePipelineFactory`) with `allow_interruptions=True`, `CLEAR_AUDIO` barge-in flush, and runtime `SET_VOICE` switching.
+- [x] **2.3** Wire `VoicePipelineFactory` into `voice/server.py` `/ws/voice`.
+- [x] **2.4** Implement `tests/loopback_cli.py` (deterministic 16 kHz / 32 ms `.wav` fixture streamer, synthetic barge-in injector, TTS PCM recorder to `.tmp/`).
+- [x] **2.5** Verify end-to-end local loop (WAV -> STT -> LLM -> TTS -> `.tmp/out.wav`) and mid-sentence barge-in cutoff.
+- [/] **Break Checkpoint 2:** Stop, update logs, commit locally, and review audio loopback & barge-in results with Neftali.
+
+## Task 3: 3-Tier Memory (RAM + SQLite + Pinecone Integrated Inference)
+- [ ] **3.1** Implement `agent/memory.py` (`HybridMemoryStore`) with local SQLite (`sessions`, `turns`) and Pinecone integrated inference (`upsert` on session close summary + explicit `save_fact`).
+- [ ] **3.2** Wire memory recall into `VoicePipelineFactory` system context on `SESSION_START` / `WAKE_TRIGGERED` and archive on session close.
+- [ ] **3.3** Write & pass hybrid tests (`tests/test_memory.py`: mocked Pinecone edge cases + live 2-session recall check).
+- [ ] **Break Checkpoint 3:** Stop, update logs, commit locally, and verify cross-session recall with Neftali.
+
+## Task 4: Live-Mic Soak Test & Galaxy S25 Tailscale Integration
+- [ ] **4.1** Add optional `--live-mic` mode to `tests/loopback_cli.py` for local voice soak testing.
+- [ ] **4.2** Verify server binding over Tailscale and run end-to-end locked-phone test with Phase 1 Android client (wake word -> ducking -> STT -> LLM -> TTS -> barge-in).
+- [ ] **Break Checkpoint 4:** Phase 2 Definition of Done sign-off with Neftali.
