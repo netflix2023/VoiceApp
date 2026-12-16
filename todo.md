@@ -11,10 +11,10 @@
   - [x] **Subtask 1.1:** Define `shared/protocol.md` (16kHz PCM chunk size/format + JSON control events)
   - [x] **Subtask 1.2:** Write `AudioCaptureDriver` and `AudioFeedbackDriver` interfaces + unit tests first
   - *Break Checkpoint 1:* Completed — stopped after `AudioContractsTest` passed (9/9) on `feat/phase1-audio-shell`
-- [ ] **Task 2 — Capture & Feedback Implementations (`audio/`)**
-  - [ ] **Subtask 2.1:** Implement `AndroidAudioCaptureDriver` (16kHz mono PCM, hardware AEC/NS/AGC, Bluetooth SCO/BLE input selection)
-  - [ ] **Subtask 2.2:** Implement `AndroidAudioFeedbackDriver` (SoundPool cues, media ducking, AudioTrack + barge-in flush)
-  - *Break Checkpoint 2:* Stop after Task 2 passes tests; take a break before service/OS wiring
+- [x] **Task 2 — Capture & Feedback Implementations (`audio/`)**
+  - [x] **Subtask 2.1:** Implement `AndroidAudioCaptureDriver` (16kHz mono PCM, hardware AEC/NS/AGC, Bluetooth SCO/BLE input selection)
+  - [x] **Subtask 2.2:** Implement `AndroidAudioFeedbackDriver` (SoundPool cues, media ducking, AudioTrack + barge-in flush)
+  - *Break Checkpoint 2:* Completed — stopped after `AudioContractsTest` (9/9) + `AndroidAudioDriversTest` (9/9) passed on `feat/phase1-audio-shell`
 
 ### Section: Service & Wake State (`service/`, `wake/`)
 - [ ] **Task 3 — Foreground Service & State Machine**

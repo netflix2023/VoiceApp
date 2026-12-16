@@ -58,3 +58,21 @@ _Record every non-trivial choice, why it was made, and how to reverse it later._
 - **Choice:** Keep `CHANGELOG.md` and `ERROR_LOG.md` at the repository root alongside `AGENTS.md`, `DECISIONS.md`, and `todo.md` (rather than creating a `project-history/` subdirectory).
 - **Why:** Both files already exist at root and match `AGENTS.md` Section 0 & Section 7.
 - **Reversible:** Yes — move into `project-history/` anytime if desired.
+
+---
+
+## DEC-007: Synthesized Earcon `.wav` Resources in `res/raw/` for `SoundPool`
+- **Date:** 2026-12-16
+- **Status:** Accepted
+- **Choice:** Generate 5 lightweight 16 kHz mono 16-bit PCM `.wav` tones (`listening.wav`, `thinking.wav`, `done.wav`, `error.wav`, `confirm_needed.wav`) inside `android-client/app/src/main/res/raw/` and load them via `SoundPool`.
+- **Why:** Native `SoundPool` loading avoids runtime synthesis overhead and lets any chime be replaced with custom audio files later with zero Kotlin code changes.
+- **Reversible:** Yes — drop replacement `.wav`/`.ogg` assets with the same names into `res/raw/`.
+
+---
+
+## DEC-008: Phase 1 Manifest Permissions First; `<service>` Deferred to Task 3
+- **Date:** 2026-12-16
+- **Status:** Accepted
+- **Choice:** Add `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_MICROPHONE`, `BLUETOOTH_CONNECT`, and `POST_NOTIFICATIONS` alongside `RECORD_AUDIO`/`INTERNET` in Task 2, while deferring `<service android:name=".service.VoiceForegroundService" ... />` until `VoiceForegroundService` is created in Task 3.
+- **Why:** Keeps `AndroidManifest.xml` free of unresolved class references while ensuring audio permission checks and manifest merger remain valid.
+- **Reversible:** Yes — Task 3 registers the service entry.
