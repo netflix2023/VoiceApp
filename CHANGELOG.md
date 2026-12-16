@@ -1,6 +1,9 @@
 # Changelog
 
 ## 2026-12-16
+- **Phase 1–2 Bridge ADB Install & Pre-Deploy Sync (`feat/phase1-2-voice-bridge` → `master`/`main`):**
+  - Connected Galaxy S25 (`SM-S731U`) over Wireless ADB (`192.168.1.115:35427`) and installed `app-debug.apk` (`adb install -r` → `Success`).
+  - Verified `uv tool run modal --version` (`1.7.0`) works without creating `.venv`, confirmed Modal auth token is missing on this Chromebook (`Error: Token missing`), documented Wireless ADB port-rotation / `adb tcpip 5555` auto-connect workflow in `ERROR_LOG.md`, and saved default `VOICEAPP_SERVER_URL` in gitignored `android-client/local.properties`.
 - **Phase 1–2 Bridge Task 3 — Config Persistence, Connection/Transcript UI & Debug APK (`feat/phase1-2-voice-bridge`):**
   - Enabled `BuildConfig` in `android-client/app/build.gradle.kts` reading optional untracked `local.properties` keys (`VOICEAPP_SERVER_URL`, `VOICEAPP_TOKEN`) with empty-string defaults in Git.
   - Updated `MainActivity.kt` with `SharedPreferences` persistence (`server_url`, `auth_token`) + trimmed `connectServer` inputs, `ServerConnectionCard` (URL, masked Bearer token + Show/Hide toggle, live `connectionState` badge, Connect/Disconnect), Voice Profile selector chips (`assistant`/`Thalia`, `coach`/`Orion`, `concise_ops`/`Apollo`), `TextInput` bar, `TranscriptsCard` (`thinkingSummary` + scrolling `transcripts`), and retained manual `EchoLoopbackCard`.

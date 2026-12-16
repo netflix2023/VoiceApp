@@ -16,5 +16,5 @@
 - [/] **Task 3 — Connection / Transcript UI & Live Phone + Modal End-to-End Verification**
   - [x] **Subtask 3.1:** Proposed `app/build.gradle.kts` (`local.properties` → `BuildConfig`), `SharedPreferences` persistence, minimal Material 3 UI in `MainActivity.kt`, and Deliverables List.
   - [x] **Subtask 3.2:** Implemented `BuildConfig` (`VOICEAPP_SERVER_URL`, `VOICEAPP_TOKEN` defaulting to `""`), `SharedPreferences` persistence with trimmed `serverUrl`/`authToken`, Server Connection / Voice Profile / Text Input / Live Transcript UI in `MainActivity.kt`, and verified 49/49 unit tests + `app-debug.apk` (`84M`).
-  - [ ] **Subtask 3.3:** Deploy updated `python-server/` to Modal, install `app-debug.apk` onto Galaxy S25, and run live phone ↔ Modal voice, lock-screen Bluetooth, Silent text, and barge-in E2E verification.
+  - [/] **Subtask 3.3:** Installed `app-debug.apk` onto Galaxy S25 (`SM-S731U` via `192.168.1.115:35427`); awaiting `pytest` + `modal deploy modal_app.py` (from authenticated machine or after `uv tool run modal token new`) and live 4-check E2E verification (`SILENT` text, `PUSH_TO_TALK` voice, voice switch, barge-in + lock-screen Bluetooth).
   - [ ] **Break Checkpoint 3:** Final integration sign-off before Phase 3.

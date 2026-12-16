@@ -13,6 +13,11 @@ _Log build failures, FUSE/ADB quirks, audio focus bugs, and root-cause fixes her
   - **Root Cause:** `voiceapp-secrets` in Modal was initially created with literal placeholder values (`<DATABASE_URL>`, `<VOICEAPP_TOKEN>`). Because `VOICEAPP_TOKEN` was non-empty (`"<VOICEAPP_TOKEN>"`), `_is_authorized()` rejected unauthenticated `/ws/voice` handshakes via `websocket.close(code=4401)` before `websocket.accept()`, which `modal-http` returns as `HTTP 403` (`modal-http: websocket closed before connection was accepted`), while `websockets.connect` default `open_timeout=10`s timed out on cold start.
   - **Fix:** Treated whitespace-only `VOICEAPP_TOKEN` as unset via `.strip()` in `voice/server.py`, set `open_timeout=60` in `tests/loopback_cli.py`, enabled `enable_memory_snapshot=True` in `modal_app.py`, synced `voiceapp-secrets` from `python-server/.env` (`--force`), drained the stale container, and verified `wss://` loopback (`313,344` TTS bytes).
 
+## 2026-12-16 — Galaxy S25 Wireless ADB Port Rotation (`SM-S731U` / `192.168.1.115`)
+- **Symptom:** Saved Wireless Debugging port (`33275`) later refused connections (`Connection refused`) and required checking the new randomized port (`35427`) in Developer options; `adb mdns services` also returned empty across Crostini VM NAT.
+- **Root Cause:** Android 11+ rotates Wireless Debugging TLS ports whenever Wireless Debugging is toggled/restarted, and ChromeOS Crostini NAT does not forward LAN mDNS broadcasts.
+- **Fix / Faster Auto-Connect:** Reconnect via `adb connect 192.168.1.115:<PORT>`, or plug USB once per reboot and run `adb tcpip 5555` to pin ADB to static port `5555` (pairing best with the phone's fixed Tailscale IP for one-command `adb connect <TAILSCALE_IP>:5555`).
+
 ## 2026-12-16 — Crostini Google Drive FUSE `transport endpoint is not connected` (`ENOTCONN`)
 - **Symptom:** Reading/listing `/mnt/chromeos/shared/GoogleDrive/...` fails with `transport endpoint is not connected` (`ENOTCONN`).
 - **Fix / Prevention:** Re-mount/re-share Google Drive in ChromeOS Files or keep active work in `~/projects/VoiceApp` on native ext4.
