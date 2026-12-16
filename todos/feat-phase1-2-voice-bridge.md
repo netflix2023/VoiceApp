@@ -8,10 +8,10 @@
   - [x] **Subtask 1.2:** Update `VoiceTransport.kt`, `OkHttpVoiceTransport.kt` (`authToken` Bearer header, `60s` connect timeout, `"assistant"` default voice, `VoiceSet`/`EndOfUtterance`, `CuePlay`/`ThinkingStatus`/`VoiceChanged`/`ModeChanged`), and `VoiceTransportTest.kt` (TDD).
   - [x] **Break Checkpoint 1:** Verified `./gradlew testDebugUnitTest --no-daemon --console=plain` (44/44 passing) and `py_compile`, updated `DECISIONS.md` (`DEC-017`) / branch todo / `CHANGELOG.md`, committed locally, and stopped for review.
 
-- [ ] **Task 2 — Wire `VoiceTransport` into `VoiceForegroundService` (`VoiceSessionOrchestrator`)**
-  - [ ] **Subtask 2.1:** Propose `VoiceServiceController` / `ShellState` updates (`connectionState`, `voiceId`, `thinkingSummary`, `transcripts`, auth connect parameters) and unit tests first.
-  - [ ] **Subtask 2.2:** Implement sequential TTS `AudioChunk` playback queue, `barge_in` / `audio.stop` immediate `AudioTrack` flush, mode/turn uplink events, `loopbackOnWake = false` default when connected, and `SILENT` text-in / transcript-out flow.
-  - [ ] **Break Checkpoint 2:** Verify all unit tests pass, update logs, commit locally, and stop for review.
+- [x] **Task 2 — Wire `VoiceTransport` into `VoiceForegroundService` (`VoiceSessionOrchestrator`)**
+  - [x] **Subtask 2.1:** Proposed and locked `TranscriptEntry`, `ShellState` fields, and `connectServer`/`disconnectServer`/`setVoice`/`sendTextInput` on `VoiceServiceController`, plus wrote 5 unit tests first in `VoiceServiceControllerTest.kt`.
+  - [x] **Subtask 2.2:** Implemented `VoiceSessionOrchestrator` transport wiring (uplink PCM gating, sequential interruptible TTS `Channel` queue with turn-end drain barrier, immediate `AudioStop`/barge-in flush, `loopbackOnWake = false` auto-default when connected, `SILENT` text-in/out suppression, and 30-entry capped rolling transcripts) and wired `OkHttpVoiceTransport()` in `VoiceForegroundService`.
+  - [x] **Break Checkpoint 2:** Verified `./gradlew testDebugUnitTest --no-daemon --console=plain` (49/49 passing), updated logs, committed locally, and stopped for review.
 
 - [ ] **Task 3 — Connection / Transcript UI & Live Phone + Modal End-to-End Verification**
   - [ ] **Subtask 3.1:** Add Server URL + masked `VOICEAPP_TOKEN` (`SharedPreferences` + optional untracked `local.properties` -> `BuildConfig` prefill), Connect/Disconnect controls, voice selector, live transcripts, and `TextInput` bar in `MainActivity.kt`.

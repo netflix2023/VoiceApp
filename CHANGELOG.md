@@ -1,6 +1,9 @@
 # Changelog
 
 ## 2026-12-16
+- **Phase 1–2 Bridge Task 2 — Wire `VoiceTransport` into `VoiceForegroundService` (`feat/phase1-2-voice-bridge`):**
+  - Extended `VoiceServiceController` & `ShellState` (`TranscriptEntry`, `connectionState`, `serverUrl`, `voiceId`, `thinkingSummary`, capped 30-entry `transcripts`, `connectServer`, `disconnectServer`, `setVoice`, `sendTextInput`).
+  - Wired `OkHttpVoiceTransport` into `VoiceSessionOrchestrator` & `VoiceForegroundService`: gated binary PCM uplink (`CONNECTED && isActive && mode != SILENT && phase != IDLE && !isLoopbackActive`), built sequential generation-guarded `Channel` TTS playback queue with turn-end drain barrier before re-arming `WakeDetector`, added immediate `flushTtsPlayback()` on `AudioStop`/`triggerBargeIn()`/`SILENT`, defaulted `loopbackOnWake = false` upon connecting, and verified 49/49 Android unit tests passing (`VoiceServiceControllerTest` 15/15).
 - **Phase 1–2 Bridge Task 1 — Wire Protocol Harmonization & Backend Hardening (`feat/phase1-2-voice-bridge`):**
   - Updated `shared/protocol.md` and `python-server/voice/` (`protocol.py`, `session.py`, `pipeline.py`, `server.py`) so server outputs emit canonical dotted events (`state.changed`, `audio.stop`, `cue.play`, `thinking.status`, `voice.changed`, `mode.changed`, `session.ready`, `transcript.partial`, `transcript.final`, `error`, `pong`) while keeping incoming uppercase aliases.
   - Added Android mode mapping (`idle_wake`, `push_to_talk`, `live`, `silent`) + `"default"` voice resolution, `text.input` → `LLMMessagesAppendFrame` with TTS suppression in `SILENT` mode, `IDLE`/`SILENT` binary PCM gating before STT, idempotent `barge_in`, `asyncio.to_thread` Neon offloading, per-connection `LLMContext` isolation, and non-disconnecting `_idle_watchdog` (`tests/` + `loopback_cli.py` updated, `py_compile` clean).
