@@ -31,3 +31,4 @@
   - Switched `AndroidAudioFeedbackDriver` from `USAGE_ASSISTANT` to `USAGE_MEDIA` (fixing Samsung muted Stream 11), added `+9.5 dB` (`3.0f`) clamped capture gain + perceptual dBFS VAD display (`rmsToDisplayLevel`), eliminated 31 Hz notification updates via `shouldUpdateForegroundNotification`, and added `ACTION_MANUAL_WAKE` (`DEC-014`).
   - Added 4 unit tests across `AndroidAudioDriversTest`, `WakeAndModeTests`, and `VoiceServiceControllerTest` (36/36 passing via `./gradlew testDebugUnitTest --no-daemon`).
   - Installed and verified on Galaxy S10 Lite (`SM-G770U1`, Android 13): Bluetooth SCO 16 kHz capture + Qualcomm Fluence AEC/NS, audio playback, and `"Hey Jarvis"` wake-word loopback (`0.72–0.98` ONNX scores).
+  - Installed and verified over Wireless ADB on `SM-S731U` (Android 17 / SDK 37): `openWakeWord` `"Hey Jarvis"` locked-screen loopback passed; merged `feat/phase1-audio-shell` into `master`.
