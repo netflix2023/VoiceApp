@@ -141,3 +141,32 @@ def test_ws_voice_auth_token_enforcement(monkeypatch: pytest.MonkeyPatch) -> Non
         evt = ws.receive_json()
         assert evt["type"] == ServerEventType.STATE_CHANGED
 
+
+def test_ws_voice_full_duplex_pcm_accepted_in_idle_and_thinking() -> None:
+    app = create_app(load_config(CONFIG_PATH))
+    client = TestClient(app)
+    pcm = b"\x00" * FRAME_BYTES
+
+    with client.websocket_connect("/ws/voice") as ws:
+        # Streaming valid 1,024-byte PCM while IDLE does not error or drop socket
+        for _ in range(15):
+            ws.send_bytes(pcm)
+
+        # Shared protocol.md dotted aliases also work cleanly
+        ws.send_json({"type": "session.start", "payload": {"mode": "live"}})
+        state_evt = ws.receive_json()
+        cue_evt = ws.receive_json()
+        assert state_evt["type"] == ServerEventType.STATE_CHANGED
+        assert state_evt["payload"]["state"] == SessionState.LISTENING
+        assert cue_evt["payload"]["cue"] == AudioCue.LISTENING
+
+        ws.send_json({"type": "END_OF_UTTERANCE"})
+        _ = ws.receive_json()  # THINKING
+        _ = ws.receive_json()  # PLAY_CUE
+        ws.send_bytes(pcm)  # Valid PCM in THINKING accepted without error
+
+        ws.send_json({"type": "ping", "id": "p-1"})
+        pong_evt = ws.receive_json()
+        assert pong_evt["type"] == ServerEventType.PONG
+        assert pong_evt["id"] == "p-1"
+

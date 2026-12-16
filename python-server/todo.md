@@ -24,8 +24,9 @@
 - [x] **3.3** Write & pass hybrid tests (`tests/test_memory.py` mocked Neon unit tests + live Neon `pgvector`, Deepgram Aura-2 TTS, and `.env` credential verification).
 - [x] **Break Checkpoint 3:** Stop, update logs, commit locally, and review Neon + Aura-2 verification with Neftali.
 
-## Task 4: Live-Mic Soak Test & Galaxy S25 Tailscale Integration
+## Task 4: Live-Mic Soak Test, Tailscale & Modal Serverless Deployment
 - [x] **4.1** Add optional `--live-mic` mode to `tests/loopback_cli.py` for local voice soak testing.
 - [x] **4.2** Verify server binding over Tailscale (`VOICEAPP_TOKEN`, `live_idle_timeout_secs`, `README.md`) and live end-to-end Deepgram + Gemini + Neon `pgvector` smoke test.
+- [x] **4.3** Sync `origin/master` (Phase 1) into `feat/phase2-voice-pipeline`, verify full-duplex PCM acceptance (`IDLE` ignored, `LISTENING`/`THINKING`/`EXECUTING`/`SPEAKING` accepted), and add `modal_app.py` + `tests/test_modal_app.py`.
 - [/] **Break Checkpoint 4:** Phase 2 Definition of Done sign-off with Neftali.
 

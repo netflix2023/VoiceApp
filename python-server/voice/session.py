@@ -66,12 +66,10 @@ class VoiceSessionManager:
         self.consecutive_errors = 0
 
     def handle_audio_frame(self, frame: bytes) -> list[ServerEvent]:
-        """Validate and accept an incoming 1,024-byte PCM audio frame."""
+        """Validate a 1,024-byte PCM frame; accept in active states and ignore in IDLE."""
         validate_pcm_frame(frame)
-        if self.state not in {SessionState.LISTENING, SessionState.SPEAKING}:
-            raise ValueError(
-                f"Cannot accept audio frame in state '{self.state.value}'"
-            )
+        if self.state == SessionState.IDLE:
+            return []
         self.frames_received += 1
         return []
 
@@ -85,6 +83,7 @@ class VoiceSessionManager:
             ClientEventType.SET_VOICE: self._on_set_voice,
             ClientEventType.SET_MODE: self._on_set_mode,
             ClientEventType.SESSION_END: self._on_session_end,
+            ClientEventType.PING: self._on_ping,
         }
         return handlers[event.type](event)
 
@@ -248,8 +247,13 @@ class VoiceSessionManager:
         )
         return events
 
+    def _on_ping(self, event: ClientEvent) -> list[ServerEvent]:
+        return [ServerEvent(type=ServerEventType.PONG, id=event.id)]
+
     @staticmethod
     def _parse_mode(raw_mode: object) -> OperatingMode:
+        if raw_mode == "live":
+            return OperatingMode.CONVERSATION
         try:
             return OperatingMode(raw_mode)
         except ValueError as exc:

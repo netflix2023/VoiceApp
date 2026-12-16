@@ -1,6 +1,10 @@
 # Changelog
 
 ## 2026-12-16
+- **Phase 2 Master Sync, Full-Duplex PCM & Modal Serverless (`modal_app.py`):**
+  - Merged `origin/master` (Phase 1) into `feat/phase2-voice-pipeline` (`895a8dd`), preserving `shared/protocol.md`, `android-client/`, and `python-server/`.
+  - Fixed full-duplex PCM acceptance in `voice/session.py` (`IDLE` silently ignores valid 1,024-byte frames; `LISTENING`, `THINKING`, `EXECUTING`, and `SPEAKING` accept them) and added `shared/protocol.md` client event aliases (`session.start`, `session.stop`, `mode.set`, `barge_in`, `ping`) in `voice/protocol.py`.
+  - Added `modal>=0.70.0` (`1.7.0`) to `python-server/pyproject.toml` (`[project.optional-dependencies] deploy`), created `python-server/modal_app.py`, added `tests/test_modal_app.py`, updated `python-server/README.md`, and logged `DEC-011` in `DECISIONS.md`.
 - **Phase 2 Task 4 (Gemini Endpoint Switch, Live-Mic Soak Test, Idle Timeout & Tailscale Readiness):**
   - Updated `python-server/pyproject.toml` with `sounddevice>=0.5.0` and synced `.venv`; updated `.env` with `OPENROUTER_API_KEY` (optional) while prioritizing `GEMINI_API_KEY`.
   - Switched `llm` (`gemini-3-flash-preview`, `reasoning_effort: minimal`) and `memory` (`gemini-embedding-2`, `dimensions=1536`) in `config/models.yaml`, `config/loader.py`, and `agent/memory.py` to Google's OpenAI-compatible endpoint.

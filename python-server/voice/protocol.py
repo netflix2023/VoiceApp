@@ -1,7 +1,7 @@
 from enum import StrEnum
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 SAMPLE_RATE: int = 16000
 CHANNELS: int = 1
@@ -48,6 +48,7 @@ class ClientEventType(StrEnum):
     END_OF_UTTERANCE = "END_OF_UTTERANCE"
     BARGE_IN = "BARGE_IN"
     SESSION_END = "SESSION_END"
+    PING = "ping"
 
 
 class ServerEventType(StrEnum):
@@ -60,6 +61,16 @@ class ServerEventType(StrEnum):
     VOICE_CHANGED = "VOICE_CHANGED"
     MODE_CHANGED = "MODE_CHANGED"
     ERROR = "ERROR"
+    PONG = "pong"
+
+
+_CLIENT_EVENT_ALIASES: dict[str, ClientEventType] = {
+    "session.start": ClientEventType.SESSION_START,
+    "session.stop": ClientEventType.SESSION_END,
+    "mode.set": ClientEventType.SET_MODE,
+    "barge_in": ClientEventType.BARGE_IN,
+    "ping": ClientEventType.PING,
+}
 
 
 class ClientEvent(BaseModel):
@@ -68,6 +79,13 @@ class ClientEvent(BaseModel):
     type: ClientEventType
     id: str | None = None
     payload: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("type", mode="before")
+    @classmethod
+    def _normalize_aliases(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            return _CLIENT_EVENT_ALIASES.get(value, value)
+        return value
 
 
 class ServerEvent(BaseModel):

@@ -10,14 +10,14 @@ Create `python-server/.env` (gitignored):
 DEEPGRAM_API_KEY=...
 GEMINI_API_KEY=...
 DATABASE_URL=postgresql://...
-VOICEAPP_TOKEN=optional-shared-secret-for-tailscale
+VOICEAPP_TOKEN=optional-shared-secret-for-remote-auth
 ```
 
 Install dependencies into the local `.venv`:
 
 ```powershell
 cd C:\Users\neftali\projects\VoiceApp\python-server
-uv pip install --python .venv\Scripts\python.exe -e ".[dev]"
+uv pip install --python .venv\Scripts\python.exe -e ".[dev,deploy]"
 ```
 
 ## 2. Local Testing
@@ -46,7 +46,34 @@ Run live PC microphone soak test:
 .venv\Scripts\python.exe -m tests.loopback_cli --live-mic --url ws://127.0.0.1:8000/ws/voice
 ```
 
-## 3. Galaxy S25 over Tailscale
+## 3. Modal Serverless Deployment (`wss://`)
+
+1. Authenticate Modal once:
+
+```powershell
+.venv\Scripts\modal.exe setup
+```
+
+2. Create the Modal secret bundle:
+
+```powershell
+.venv\Scripts\modal.exe secret create voiceapp-secrets DEEPGRAM_API_KEY=... GEMINI_API_KEY=... DATABASE_URL=... VOICEAPP_TOKEN=...
+```
+
+3. Run a dev tunnel or deploy persistently:
+
+```powershell
+.venv\Scripts\modal.exe serve modal_app.py
+.venv\Scripts\modal.exe deploy modal_app.py
+```
+
+Once deployed, test against `wss://<workspace>--voiceapp-server-web.modal.run/ws/voice`:
+
+```powershell
+.venv\Scripts\python.exe -m tests.loopback_cli --wav ..\.tmp\smoke_in.wav --url wss://<workspace>--voiceapp-server-web.modal.run/ws/voice --token <VOICEAPP_TOKEN>
+```
+
+## 4. Galaxy S25 over Tailscale (Alternative Self-Hosted Bind)
 
 Set `VOICEAPP_TOKEN` in `.env`, then bind Uvicorn to your Tailscale IP:
 
@@ -55,4 +82,3 @@ Set `VOICEAPP_TOKEN` in `.env`, then bind Uvicorn to your Tailscale IP:
 ```
 
 Connect the Phase 1 Android client to `ws://<TAILSCALE_IP>:8000/ws/voice` with `Authorization: Bearer <VOICEAPP_TOKEN>` (or `?token=<VOICEAPP_TOKEN>`).
-

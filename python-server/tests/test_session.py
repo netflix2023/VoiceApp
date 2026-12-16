@@ -192,11 +192,22 @@ def test_synthetic_pcm_and_invalid_transition_edge_cases_continued(
     with pytest.raises(ValueError, match="BARGE_IN"):
         session.handle_client_event(ClientEvent(type=ClientEventType.BARGE_IN))
 
-    # Audio rejected while IDLE
-    with pytest.raises(ValueError, match="state"):
-        session.handle_audio_frame(b"\x00" * FRAME_BYTES)
+    # Valid 1,024-byte PCM frame in IDLE is silently ignored (continuous mic safety)
+    assert session.handle_audio_frame(b"\x00" * FRAME_BYTES) == []
+    assert session.frames_received == 0
 
     session.handle_client_event(ClientEvent(type=ClientEventType.SESSION_START))
+    assert session.handle_audio_frame(b"\x00" * FRAME_BYTES) == []
+    assert session.frames_received == 1
+
+    # Continuous full-duplex PCM accepted in THINKING, EXECUTING, and SPEAKING
+    session.handle_client_event(ClientEvent(type=ClientEventType.END_OF_UTTERANCE))
+    assert session.handle_audio_frame(b"\x00" * FRAME_BYTES) == []
+    session.start_executing("Working...")
+    assert session.handle_audio_frame(b"\x00" * FRAME_BYTES) == []
+    session.start_speaking()
+    assert session.handle_audio_frame(b"\x00" * FRAME_BYTES) == []
+    assert session.frames_received == 4
 
     # Empty, short, and oversized PCM frames rejected
     for bad_frame in (b"", b"\x00" * 640, b"\x00" * 2048):
