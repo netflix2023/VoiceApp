@@ -1,3 +1,4 @@
+import time
 from uuid import uuid4
 
 from config.loader import AppConfig
@@ -27,6 +28,33 @@ class VoiceSessionManager:
         self.voice_id: str = config.tts.default_voice
         self.frames_received: int = 0
         self.consecutive_errors: int = 0
+        self.last_activity_at: float = time.monotonic()
+
+    def record_user_activity(self, now: float | None = None) -> None:
+        """Refresh the idle-timeout activity timestamp on user speech/control input."""
+        self.last_activity_at = time.monotonic() if now is None else now
+
+    def check_idle_timeout(self, now: float | None = None) -> list[ServerEvent]:
+        """Return to IDLE with AudioCue.DONE if Conversation Mode stays silent past timeout."""
+        if (
+            self.state != SessionState.LISTENING
+            or self.mode != OperatingMode.CONVERSATION
+        ):
+            return []
+        current = time.monotonic() if now is None else now
+        if current - self.last_activity_at < self.config.session.live_idle_timeout_secs:
+            return []
+        self.state = SessionState.IDLE
+        return [
+            ServerEvent(
+                type=ServerEventType.PLAY_CUE,
+                payload={"cue": AudioCue.DONE},
+            ),
+            ServerEvent(
+                type=ServerEventType.STATE_CHANGED,
+                payload={"state": self.state},
+            ),
+        ]
 
     def record_error(self) -> bool:
         """Increment consecutive error count; return True when disconnect threshold exceeded."""
@@ -126,6 +154,7 @@ class VoiceSessionManager:
             self.voice_id = profile.id
 
         self.state = SessionState.LISTENING
+        self.record_user_activity()
         return [
             ServerEvent(
                 type=ServerEventType.STATE_CHANGED,
@@ -164,6 +193,7 @@ class VoiceSessionManager:
                 f"Cannot handle {event.type.value} from state '{self.state.value}'"
             )
         self.state = SessionState.LISTENING
+        self.record_user_activity()
         return [
             ServerEvent(type=ServerEventType.CLEAR_AUDIO, id=event.id),
             ServerEvent(
@@ -195,6 +225,7 @@ class VoiceSessionManager:
     def _on_set_mode(self, event: ClientEvent) -> list[ServerEvent]:
         mode = self._parse_mode(event.payload.get("mode"))
         self.mode = mode
+        self.record_user_activity()
         return [
             ServerEvent(
                 type=ServerEventType.MODE_CHANGED,

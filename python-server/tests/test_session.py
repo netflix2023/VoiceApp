@@ -203,3 +203,30 @@ def test_synthetic_pcm_and_invalid_transition_edge_cases_continued(
         with pytest.raises(ValueError, match="1024"):
             session.handle_audio_frame(bad_frame)
 
+
+def test_conversation_mode_idle_timeout_emits_done_and_returns_idle(
+    app_config: AppConfig,
+) -> None:
+    session = VoiceSessionManager(app_config)
+    session.handle_client_event(
+        ClientEvent(
+            type=ClientEventType.SESSION_START,
+            payload={"mode": OperatingMode.CONVERSATION},
+        )
+    )
+    assert session.state == SessionState.LISTENING
+
+    # Before timeout (30s < 60s) -> no events
+    assert session.check_idle_timeout(now=session.last_activity_at + 30.0) == []
+    assert session.state == SessionState.LISTENING
+
+    # At timeout (60s >= 60s) -> PLAY_CUE(done) + STATE_CHANGED(idle)
+    events = session.check_idle_timeout(now=session.last_activity_at + 60.0)
+    assert session.state == SessionState.IDLE
+    assert [e.type for e in events] == [
+        ServerEventType.PLAY_CUE,
+        ServerEventType.STATE_CHANGED,
+    ]
+    assert events[0].payload["cue"] == AudioCue.DONE
+    assert events[1].payload["state"] == SessionState.IDLE
+

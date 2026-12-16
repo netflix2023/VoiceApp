@@ -25,14 +25,17 @@ def test_load_default_models_config() -> None:
     assert len(cfg.tts.voices) == 3
     assert cfg.tts.default_voice in cfg.tts.voices
 
-    assert cfg.llm.provider in {"openrouter", "openai_compatible"}
-    assert cfg.llm.api_key_env
+    assert cfg.llm.provider in {"gemini", "openrouter", "openai_compatible"}
+    assert cfg.llm.api_key_env == "GEMINI_API_KEY"
     assert "sk-" not in cfg.llm.api_key_env
 
     assert cfg.memory.provider == "neon"
     assert cfg.memory.database_url_env == "DATABASE_URL"
-    assert cfg.memory.embedding_model
+    assert cfg.memory.embedding_model == "gemini-embedding-2"
     assert cfg.memory.embedding_dimensions == 1536
+    assert cfg.memory.embedding_api_key_env == "GEMINI_API_KEY"
+    assert cfg.session.live_idle_timeout_secs == 60
+    assert cfg.session.auth_token_env == "VOICEAPP_TOKEN"
 
 
 def test_get_voice_profile_and_unknown_voice() -> None:

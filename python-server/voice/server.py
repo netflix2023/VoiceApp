@@ -1,4 +1,7 @@
+import asyncio
 import json
+import os
+import secrets
 from pathlib import Path
 from typing import Any
 
@@ -59,25 +62,66 @@ def create_app(
 
     @app.websocket("/ws/voice")
     async def ws_voice(websocket: WebSocket) -> None:
+        if not _is_authorized(websocket, app_config):
+            await websocket.close(code=4401)
+            return
+
         await websocket.accept()
         session = VoiceSessionManager(app_config)
         app.state.active_session = session
+        active_task = None
+        watchdog = asyncio.create_task(
+            _idle_watchdog(websocket, session, lambda: active_task)
+        )
 
         try:
             if use_pipeline and factory is not None:
-                task = factory.build_task(websocket, session)
+                active_task = factory.build_task(websocket, session)
                 runner = PipelineRunner(handle_sigint=False)
-                await runner.run(task)
+                await runner.run(active_task)
             else:
                 await _run_state_loop(websocket, session)
         except WebSocketDisconnect:
             pass
         finally:
+            watchdog.cancel()
             store.summarize_and_archive(session.session_id)
             if app.state.active_session is session:
                 app.state.active_session = None
 
     return app
+
+
+def _is_authorized(websocket: WebSocket, config: AppConfig) -> bool:
+    expected = os.getenv(config.session.auth_token_env, "")
+    if not expected:
+        return True
+    auth_header = websocket.headers.get("authorization", "")
+    token = ""
+    if auth_header.lower().startswith("bearer "):
+        token = auth_header[7:].strip()
+    elif "token" in websocket.query_params:
+        token = websocket.query_params["token"].strip()
+    return bool(token) and secrets.compare_digest(token, expected)
+
+
+async def _idle_watchdog(
+    websocket: WebSocket,
+    session: VoiceSessionManager,
+    get_task: Any,
+) -> None:
+    try:
+        while True:
+            await asyncio.sleep(1.0)
+            events = session.check_idle_timeout()
+            if events:
+                await _send_events(websocket, events)
+                task = get_task()
+                if task is not None:
+                    await task.cancel()
+                break
+    except (asyncio.CancelledError, WebSocketDisconnect, RuntimeError):
+        pass
 
 
 async def _run_state_loop(

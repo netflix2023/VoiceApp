@@ -47,12 +47,13 @@ class TtsConfig(BaseModel):
 class LlmConfig(BaseModel):
     """OpenAI-compatible LLM provider settings."""
 
-    provider: Literal["openrouter", "openai_compatible"] = "openrouter"
+    provider: Literal["gemini", "openrouter", "openai_compatible"] = "openai_compatible"
     base_url: str = Field(min_length=1)
     model: str = Field(min_length=1)
     api_key_env: str = Field(min_length=1)
     temperature: float = Field(default=0.4, ge=0.0, le=2.0)
     max_tokens: int = Field(default=200, gt=0)
+    reasoning_effort: str | None = "none"
     system_prompt: str = (
         "You are VoiceApp, a concise hands-free voice assistant. Reply in 1 to 3 "
         "short, natural spoken sentences with no Markdown, bullet lists, or code "
@@ -88,6 +89,13 @@ class AudioConfig(BaseModel):
     vad: VadConfig = Field(default_factory=VadConfig)
 
 
+class SessionConfig(BaseModel):
+    """Session timeout and Tailscale shared-secret auth configuration."""
+
+    live_idle_timeout_secs: int = Field(default=60, gt=0)
+    auth_token_env: str = Field(default="VOICEAPP_TOKEN", min_length=1)
+
+
 class AppConfig(BaseModel):
     """Top-level configuration loaded from models.yaml."""
 
@@ -96,6 +104,7 @@ class AppConfig(BaseModel):
     llm: LlmConfig
     memory: MemoryConfig
     audio: AudioConfig = Field(default_factory=AudioConfig)
+    session: SessionConfig = Field(default_factory=SessionConfig)
 
     def get_voice(self, voice_id: str) -> VoiceProfile:
         """Return the matching VoiceProfile or raise ValueError if unknown."""

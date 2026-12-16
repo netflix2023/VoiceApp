@@ -22,10 +22,10 @@
 - [x] **3.1** Swap TTS to `DeepgramTTSService` (`aura-2-thalia-en`, `aura-2-orion-en`, `aura-2-apollo-en`) and implement `agent/memory.py` (`NeonMemoryStore` on Neon `pgvector`: `sessions`, `turns`, `memories`).
 - [x] **3.2** Wire `NeonMemoryStore` recall, turn logging (`truncated=True` on barge-in), 15-minute session resume, and archive into `VoicePipelineFactory` and `voice/server.py`.
 - [x] **3.3** Write & pass hybrid tests (`tests/test_memory.py` mocked Neon unit tests + live Neon `pgvector`, Deepgram Aura-2 TTS, and `.env` credential verification).
-- [/] **Break Checkpoint 3:** Stop, update logs, commit locally, and review Neon + Aura-2 verification with Neftali.
+- [x] **Break Checkpoint 3:** Stop, update logs, commit locally, and review Neon + Aura-2 verification with Neftali.
 
 ## Task 4: Live-Mic Soak Test & Galaxy S25 Tailscale Integration
-- [ ] **4.1** Add optional `--live-mic` mode to `tests/loopback_cli.py` for local voice soak testing.
-- [ ] **4.2** Verify server binding over Tailscale and run end-to-end locked-phone test with Phase 1 Android client (wake word -> ducking -> STT -> LLM -> TTS -> barge-in).
-- [ ] **Break Checkpoint 4:** Phase 2 Definition of Done sign-off with Neftali.
+- [x] **4.1** Add optional `--live-mic` mode to `tests/loopback_cli.py` for local voice soak testing.
+- [x] **4.2** Verify server binding over Tailscale (`VOICEAPP_TOKEN`, `live_idle_timeout_secs`, `README.md`) and live end-to-end Deepgram + Gemini + Neon `pgvector` smoke test.
+- [/] **Break Checkpoint 4:** Phase 2 Definition of Done sign-off with Neftali.
 

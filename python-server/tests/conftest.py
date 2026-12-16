@@ -12,3 +12,4 @@ def _isolate_unit_tests_from_dotenv(monkeypatch: pytest.MonkeyPatch) -> None:
         "GEMINI_API_KEY",
     ):
         monkeypatch.delenv(var, raising=False)
+

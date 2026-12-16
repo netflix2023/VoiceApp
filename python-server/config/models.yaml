@@ -30,12 +30,13 @@ tts:
       description: Confident, casual
 
 llm:
-  provider: openrouter
-  base_url: https://openrouter.ai/api/v1
-  model: google/gemini-2.5-flash
-  api_key_env: OPENROUTER_API_KEY
+  provider: gemini
+  base_url: https://generativelanguage.googleapis.com/v1beta/openai/
+  model: gemini-3-flash-preview
+  api_key_env: GEMINI_API_KEY
   temperature: 0.4
   max_tokens: 200
+  reasoning_effort: minimal
   system_prompt: >-
     You are VoiceApp, a concise hands-free voice assistant. Reply in 1 to 3
     short, natural spoken sentences with no Markdown, bullet lists, or code
@@ -44,10 +45,10 @@ llm:
 memory:
   provider: neon
   database_url_env: DATABASE_URL
-  embedding_model: openai/text-embedding-3-small
+  embedding_model: gemini-embedding-2
   embedding_dimensions: 1536
-  embedding_api_key_env: OPENROUTER_API_KEY
-  embedding_base_url: https://openrouter.ai/api/v1
+  embedding_api_key_env: GEMINI_API_KEY
+  embedding_base_url: https://generativelanguage.googleapis.com/v1beta/openai/
   top_k: 5
   resume_window_minutes: 15
 
@@ -57,3 +58,7 @@ audio:
     confidence: 0.7
     start_secs: 0.2
     stop_secs: 0.6
+
+session:
+  live_idle_timeout_secs: 60
+  auth_token_env: VOICEAPP_TOKEN

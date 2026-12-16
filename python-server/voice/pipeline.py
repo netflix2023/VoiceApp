@@ -175,6 +175,7 @@ class SessionBridgeProcessor(FrameProcessor):
         await super().process_frame(frame, direction)
 
         if isinstance(frame, TranscriptionFrame) and frame.text.strip():
+            self._session.record_user_activity()
             if self._memory_store is not None:
                 self._memory_store.append_turn(
                     self._session.session_id, "user", frame.text.strip()
@@ -182,10 +183,12 @@ class SessionBridgeProcessor(FrameProcessor):
         elif isinstance(frame, LLMTextFrame) and frame.text:
             self._assistant_buffer.append(frame.text)
         elif isinstance(frame, UserStoppedSpeakingFrame):
+            self._session.record_user_activity()
             await self._emit_user_stopped()
         elif isinstance(frame, BotStartedSpeakingFrame):
             await self._emit_bot_started()
         elif isinstance(frame, (UserStartedSpeakingFrame, InterruptionFrame)):
+            self._session.record_user_activity()
             self._flush_assistant_turn(truncated=True)
             await self._emit_barge_in_if_speaking()
         elif isinstance(frame, BotStoppedSpeakingFrame):
@@ -465,6 +468,9 @@ class VoicePipelineFactory:
 
     @staticmethod
     def _default_llm_factory(config: AppConfig) -> FrameProcessor:
+        extra: dict[str, str] = {}
+        if config.llm.reasoning_effort:
+            extra["reasoning_effort"] = config.llm.reasoning_effort
         return OpenAILLMService(
             api_key=os.getenv(config.llm.api_key_env, ""),
             base_url=config.llm.base_url,
@@ -472,6 +478,7 @@ class VoicePipelineFactory:
             params=OpenAILLMService.InputParams(
                 temperature=config.llm.temperature,
                 max_tokens=config.llm.max_tokens,
+                extra=extra,
             ),
         )
 

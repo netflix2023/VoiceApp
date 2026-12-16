@@ -2,6 +2,7 @@ import argparse
 import asyncio
 import json
 import math
+import queue
 import struct
 import time
 import wave
@@ -58,6 +59,12 @@ def make_barge_in_burst(freq_hz: float = 520.0) -> bytes:
     return struct.pack(f"<{FRAME_SAMPLES}h", *samples)
 
 
+def _connect_headers(token: str | None) -> dict[str, str]:
+    if not token:
+        return {}
+    return {"Authorization": f"Bearer {token}"}
+
+
 async def run_loopback(
     wav_path: Path,
     url: str,
@@ -65,6 +72,7 @@ async def run_loopback(
     voice_id: str,
     out_path: Path,
     timeout_secs: float = 5.0,
+    token: str | None = None,
 ) -> dict[str, object]:
     """Stream WAV frames to /ws/voice, capture TTS PCM + events, and optionally barge in."""
     chunks = read_wav_chunks(wav_path)
@@ -76,7 +84,7 @@ async def run_loopback(
 
     start_ts = time.perf_counter()
 
-    async with websockets.connect(url) as ws:
+    async with websockets.connect(url, additional_headers=_connect_headers(token)) as ws:
         await ws.send(
             json.dumps(
                 {
@@ -131,7 +139,7 @@ async def run_loopback(
         await ws.send(json.dumps({"type": "END_OF_UTTERANCE", "id": "loopback-eou"}))
         print("[tx] END_OF_UTTERANCE")
 
-        await asyncio.sleep(min(timeout_secs, 2.0))
+        await asyncio.sleep(min(timeout_secs, 3.0))
         await ws.send(json.dumps({"type": "SESSION_END", "id": "loopback-end"}))
         await recv_task
 
@@ -150,14 +158,94 @@ async def run_loopback(
     return summary
 
 
+async def run_live_mic(
+    url: str,
+    voice_id: str,
+    token: str | None = None,
+) -> None:
+    """Capture 16 kHz mono PCM from local microphone and play TTS audio to speakers."""
+    import sounddevice as sd
+
+    mic_queue: queue.Queue[bytes] = queue.Queue()
+    playback_buffer = bytearray()
+
+    def on_mic(indata: bytes, _frames: int, _time_info: object, status: object) -> None:
+        if status:
+            print(f"[mic] {status}")
+        mic_queue.put(bytes(indata))
+
+    def on_speaker(outdata: bytearray, frames: int, _time_info: object, _status: object) -> None:
+        needed = frames * BYTES_PER_SAMPLE
+        available = len(playback_buffer)
+        if available >= needed:
+            outdata[:] = playback_buffer[:needed]
+            del playback_buffer[:needed]
+        else:
+            outdata[:available] = playback_buffer
+            outdata[available:] = b"\x00" * (needed - available)
+            playback_buffer.clear()
+
+    async with websockets.connect(url, additional_headers=_connect_headers(token)) as ws:
+        await ws.send(
+            json.dumps(
+                {
+                    "type": "WAKE_TRIGGERED",
+                    "id": "live-mic-wake",
+                    "payload": {"voice_id": voice_id, "mode": "conversation"},
+                }
+            )
+        )
+        print(f"[live-mic] connected to {url} (voice={voice_id}). Speak now; Ctrl+C to quit.")
+
+        with (
+            sd.RawInputStream(
+                samplerate=SAMPLE_RATE,
+                blocksize=FRAME_SAMPLES,
+                channels=CHANNELS,
+                dtype="int16",
+                callback=on_mic,
+            ),
+            sd.RawOutputStream(
+                samplerate=SAMPLE_RATE,
+                blocksize=FRAME_SAMPLES,
+                channels=CHANNELS,
+                dtype="int16",
+                callback=on_speaker,
+            ),
+        ):
+            async def sender() -> None:
+                while True:
+                    chunk = await asyncio.to_thread(mic_queue.get)
+                    await ws.send(chunk)
+
+            async def receiver() -> None:
+                async for msg in ws:
+                    if isinstance(msg, bytes):
+                        playback_buffer.extend(msg)
+                    else:
+                        parsed = json.loads(msg)
+                        evt_type = parsed.get("type")
+                        print(f"[rx] event={evt_type} payload={parsed.get('payload')}")
+                        if evt_type == "CLEAR_AUDIO":
+                            playback_buffer.clear()
+
+            await asyncio.gather(sender(), receiver())
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="VoiceApp Phase 2 deterministic WAV loopback CLI"
+        description="VoiceApp Phase 2 WAV loopback & live-mic CLI"
     )
-    parser.add_argument("--wav", required=True, type=Path, help="Input 16kHz mono WAV")
+    parser.add_argument("--wav", type=Path, help="Input 16kHz mono WAV (unless --live-mic)")
+    parser.add_argument(
+        "--live-mic",
+        action="store_true",
+        help="Stream live PC microphone input and play TTS output to speakers",
+    )
     parser.add_argument(
         "--url", default="ws://127.0.0.1:8000/ws/voice", help="WebSocket endpoint URL"
     )
+    parser.add_argument("--token", default=None, help="Optional VOICEAPP_TOKEN bearer secret")
     parser.add_argument(
         "--barge-in-ms",
         type=int,
@@ -169,6 +257,17 @@ def main() -> None:
         "--out", default=Path(".tmp/out.wav"), type=Path, help="Output WAV path"
     )
     args = parser.parse_args()
+
+    if args.live_mic:
+        try:
+            asyncio.run(run_live_mic(url=args.url, voice_id=args.voice, token=args.token))
+        except KeyboardInterrupt:
+            print("\n[live-mic] stopped.")
+        return
+
+    if args.wav is None:
+        parser.error("either --wav or --live-mic is required")
+
     barge_ms = None if args.barge_in_ms < 0 else args.barge_in_ms
     asyncio.run(
         run_loopback(
@@ -177,10 +276,10 @@ def main() -> None:
             barge_in_ms=barge_ms,
             voice_id=args.voice,
             out_path=args.out,
+            token=args.token,
         )
     )
 
 
 if __name__ == "__main__":
     main()
-

@@ -91,3 +91,15 @@ _Record every non-trivial choice, why it was made, and how to reverse it later._
   - Replace local SQLite + Pinecone with `NeonMemoryStore` backed by Neon PostgreSQL + `pgvector` (`sessions`, `turns`, `memories` with `vector(1536)`), connected via `DATABASE_URL` and `psycopg[binary]` + `pgvector`, using OpenAI-compatible embeddings.
 - **Why:** Consolidates voice/LLM/memory to just 2 API keys (`DEEPGRAM_API_KEY`, `OPENROUTER_API_KEY`) plus `DATABASE_URL`, eliminates Cartesia/Pinecone key sprawl, and unifies short-term turns and long-term semantic memory in Neon Serverless Postgres.
 - **Reversible:** Yes — `MemoryStore` Protocol and `VoicePipelineFactory` factories abstract both providers cleanly.
+
+---
+
+## DEC-010: Direct `GEMINI_API_KEY`, 60 s Live Mode Idle Timeout, and `VOICEAPP_TOKEN` Tailscale Auth
+- **Date:** 2026-12-16
+- **Status:** Accepted
+- **Choice:**
+  - Point `llm` (`gemini-3-flash-preview`, `reasoning_effort: minimal`) and `memory` (`gemini-embedding-2`, `dimensions=1536`) directly at Google's OpenAI-compatible endpoint (`https://generativelanguage.googleapis.com/v1beta/openai/`) using `GEMINI_API_KEY` (keeping `OPENROUTER_API_KEY` optional in `.env`).
+  - Add `session.live_idle_timeout_secs: 60` in `config/models.yaml` so silent Conversation Mode sessions automatically emit `PLAY_CUE(done)`, return to `IDLE`, and cancel active STT streaming.
+  - Add optional `VOICEAPP_TOKEN` WebSocket auth (`Authorization: Bearer <token>` or `?token=<token>`, closing with `4401` on mismatch when configured; open when unset for local dev).
+- **Why:** Eliminates OpenRouter dependency on the critical path, caps idle STT/API spend in Conversation Mode, and secures Tailscale remote access without adding friction to local loopback tests.
+- **Reversible:** Yes — update `llm`/`memory`/`session` sections in `config/models.yaml`.

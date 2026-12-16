@@ -1,6 +1,11 @@
 # Changelog
 
 ## 2026-12-16
+- **Phase 2 Task 4 (Gemini Endpoint Switch, Live-Mic Soak Test, Idle Timeout & Tailscale Readiness):**
+  - Updated `python-server/pyproject.toml` with `sounddevice>=0.5.0` and synced `.venv`; updated `.env` with `OPENROUTER_API_KEY` (optional) while prioritizing `GEMINI_API_KEY`.
+  - Switched `llm` (`gemini-3-flash-preview`, `reasoning_effort: minimal`) and `memory` (`gemini-embedding-2`, `dimensions=1536`) in `config/models.yaml`, `config/loader.py`, and `agent/memory.py` to Google's OpenAI-compatible endpoint.
+  - Implemented `live_idle_timeout_secs: 60` auto-idle watchdog (`voice/session.py`, `voice/server.py`) and optional `VOICEAPP_TOKEN` WebSocket auth (`4401` on mismatch).
+  - Added `--live-mic` and `--token` to `tests/loopback_cli.py`, created `python-server/README.md`, logged `DEC-010` in `DECISIONS.md`, and verified all 29 `pytest` tests plus live end-to-end Deepgram STT -> Gemini 3 Flash -> Deepgram Aura-2 TTS + Neon `pgvector` recall.
 - **Phase 2 Task 3 Pivot (Deepgram Aura-2 TTS + Neon `pgvector` 2-Key Stack):**
   - Replaced Cartesia + Pinecone dependencies in `python-server/pyproject.toml` with `psycopg[binary]`, `pgvector`, `openai`, and `pipecat-ai[deepgram,openai,silero,rnnoise]`; ignored `.env` files in `.gitignore` and configured local + Google Drive `.env` files.
   - Updated `config/models.yaml` and `config/loader.py` for Deepgram `aura-2` TTS (`aura-2-thalia-en`, `aura-2-orion-en`, `aura-2-apollo-en`) and Neon PostgreSQL `pgvector` (`sessions`, `turns`, `memories`, `vector(1536)`).

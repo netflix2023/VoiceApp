@@ -1,6 +1,8 @@
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 
 from config.loader import load_config
 from voice.protocol import FRAME_BYTES, SAMPLE_RATE, AudioCue, ServerEventType, SessionState
@@ -104,4 +106,38 @@ def test_ws_voice_barge_in_emits_clear_audio() -> None:
         assert state_evt["payload"]["state"] == SessionState.LISTENING
         assert cue_evt["type"] == ServerEventType.PLAY_CUE
         assert cue_evt["payload"]["cue"] == AudioCue.LISTENING
+
+
+def test_ws_voice_auth_token_enforcement(monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg = load_config(CONFIG_PATH)
+    monkeypatch.setenv("VOICEAPP_TOKEN", "secret-tailscale-token")
+    app = create_app(cfg)
+    client = TestClient(app)
+
+    # Missing token rejected with 4401
+    with pytest.raises(WebSocketDisconnect) as exc_info:
+        with client.websocket_connect("/ws/voice"):
+            pass
+    assert exc_info.value.code == 4401
+
+    # Wrong token rejected with 4401
+    with pytest.raises(WebSocketDisconnect) as exc_info:
+        with client.websocket_connect("/ws/voice?token=wrong"):
+            pass
+    assert exc_info.value.code == 4401
+
+    # Valid query param token accepted
+    with client.websocket_connect("/ws/voice?token=secret-tailscale-token") as ws:
+        ws.send_json({"type": "SESSION_START"})
+        evt = ws.receive_json()
+        assert evt["type"] == ServerEventType.STATE_CHANGED
+
+    # Valid Authorization: Bearer header accepted
+    with client.websocket_connect(
+        "/ws/voice",
+        headers={"Authorization": "Bearer secret-tailscale-token"},
+    ) as ws:
+        ws.send_json({"type": "SESSION_START"})
+        evt = ws.receive_json()
+        assert evt["type"] == ServerEventType.STATE_CHANGED
 

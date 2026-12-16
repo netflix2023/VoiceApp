@@ -148,6 +148,7 @@ class NeonMemoryStore:
             resp = client.embeddings.create(
                 model=self.config.embedding_model,
                 input=text,
+                dimensions=self.config.embedding_dimensions,
             )
             return list(resp.data[0].embedding)
         except Exception as exc:
