@@ -1,3 +1,5 @@
+from uuid import uuid4
+
 from config.loader import AppConfig
 from voice.protocol import (
     AudioCue,
@@ -19,6 +21,7 @@ class VoiceSessionManager:
 
     def __init__(self, config: AppConfig) -> None:
         self.config: AppConfig = config
+        self.session_id: str = str(uuid4())
         self.state: SessionState = SessionState.IDLE
         self.mode: OperatingMode = OperatingMode.COMMAND
         self.voice_id: str = config.tts.default_voice
@@ -114,6 +117,8 @@ class VoiceSessionManager:
                 f"Cannot handle {event.type.value} from state '{self.state.value}'"
             )
 
+        if "session_id" in event.payload and event.payload["session_id"]:
+            self.session_id = str(event.payload["session_id"])
         if "mode" in event.payload:
             self.mode = self._parse_mode(event.payload["mode"])
         if "voice_id" in event.payload:

@@ -16,13 +16,13 @@
 - [x] **2.3** Wire `VoicePipelineFactory` into `voice/server.py` `/ws/voice`.
 - [x] **2.4** Implement `tests/loopback_cli.py` (deterministic 16 kHz / 32 ms `.wav` fixture streamer, synthetic barge-in injector, TTS PCM recorder to `.tmp/`).
 - [x] **2.5** Verify end-to-end local loop (WAV -> STT -> LLM -> TTS -> `.tmp/out.wav`) and mid-sentence barge-in cutoff.
-- [/] **Break Checkpoint 2:** Stop, update logs, commit locally, and review audio loopback & barge-in results with Neftali.
+- [x] **Break Checkpoint 2:** Stop, update logs, commit locally, and review audio loopback & barge-in results with Neftali.
 
 ## Task 3: 3-Tier Memory (RAM + SQLite + Pinecone Integrated Inference)
-- [ ] **3.1** Implement `agent/memory.py` (`HybridMemoryStore`) with local SQLite (`sessions`, `turns`) and Pinecone integrated inference (`upsert` on session close summary + explicit `save_fact`).
-- [ ] **3.2** Wire memory recall into `VoicePipelineFactory` system context on `SESSION_START` / `WAKE_TRIGGERED` and archive on session close.
-- [ ] **3.3** Write & pass hybrid tests (`tests/test_memory.py`: mocked Pinecone edge cases + live 2-session recall check).
-- [ ] **Break Checkpoint 3:** Stop, update logs, commit locally, and verify cross-session recall with Neftali.
+- [x] **3.1** Implement `agent/memory.py` (`HybridMemoryStore`) with local SQLite (`sessions`, `turns`) and Pinecone integrated inference (`upsert` on session close summary + explicit `save_fact`).
+- [x] **3.2** Wire memory recall into `VoicePipelineFactory` system context on `SESSION_START` / `WAKE_TRIGGERED` and archive on session close.
+- [x] **3.3** Write & pass hybrid tests (`tests/test_memory.py`: mocked Pinecone edge cases + live 2-session recall check).
+- [/] **Break Checkpoint 3:** Stop, update logs, commit locally, and verify cross-session recall with Neftali.
 
 ## Task 4: Live-Mic Soak Test & Galaxy S25 Tailscale Integration
 - [ ] **4.1** Add optional `--live-mic` mode to `tests/loopback_cli.py` for local voice soak testing.

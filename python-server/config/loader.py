@@ -50,11 +50,16 @@ class LlmConfig(BaseModel):
     model: str = Field(min_length=1)
     api_key_env: str = Field(min_length=1)
     temperature: float = Field(default=0.4, ge=0.0, le=2.0)
-    max_tokens: int = Field(default=1024, gt=0)
+    max_tokens: int = Field(default=200, gt=0)
+    system_prompt: str = (
+        "You are VoiceApp, a concise hands-free voice assistant. Reply in 1 to 3 "
+        "short, natural spoken sentences with no Markdown, bullet lists, or code "
+        "blocks unless explicitly in Silent Mode."
+    )
 
 
 class MemoryConfig(BaseModel):
-    """Pinecone integrated-inference memory settings."""
+    """SQLite + Pinecone integrated-inference memory settings."""
 
     provider: Literal["pinecone"] = "pinecone"
     index_name: str = Field(min_length=1)
@@ -62,6 +67,8 @@ class MemoryConfig(BaseModel):
     embed_model: str = Field(min_length=1)
     api_key_env: str = Field(min_length=1)
     top_k: int = Field(default=5, gt=0)
+    sqlite_path: str = ".data/voiceapp.db"
+    resume_window_minutes: int = Field(default=15, gt=0)
 
 
 class VadConfig(BaseModel):

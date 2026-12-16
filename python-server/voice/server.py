@@ -7,6 +7,7 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from pipecat.pipeline.runner import PipelineRunner
 from pydantic import ValidationError
 
+from agent.memory import HybridMemoryStore, MemoryStore
 from config.loader import AppConfig, load_config
 from voice.pipeline import VoicePipelineFactory
 from voice.protocol import (
@@ -24,20 +25,25 @@ DEFAULT_CONFIG_PATH = Path(__file__).resolve().parent.parent / "config" / "model
 def create_app(
     config: AppConfig | None = None,
     pipeline_factory: VoicePipelineFactory | None = None,
+    memory_store: MemoryStore | None = None,
 ) -> FastAPI:
     """Create and configure the Phase 2 FastAPI voice server application."""
     load_dotenv()
     app_config = config or load_config(DEFAULT_CONFIG_PATH)
+    store: MemoryStore = memory_store or HybridMemoryStore(app_config.memory)
     factory = pipeline_factory
     use_pipeline = pipeline_factory is not None
     if factory is None:
-        default_factory = VoicePipelineFactory(app_config)
+        default_factory = VoicePipelineFactory(app_config, memory_store=store)
         if default_factory.has_credentials():
             factory = default_factory
             use_pipeline = True
+    elif factory.memory_store is None:
+        factory.memory_store = store
 
     app = FastAPI(title="VoiceApp Brain", version="0.1.0")
     app.state.config = app_config
+    app.state.memory_store = store
     app.state.pipeline_factory = factory
     app.state.active_session = None
 
@@ -67,6 +73,7 @@ def create_app(
         except WebSocketDisconnect:
             pass
         finally:
+            store.summarize_and_archive(session.session_id)
             if app.state.active_session is session:
                 app.state.active_session = None
 

@@ -76,6 +76,7 @@ _Record every non-trivial choice, why it was made, and how to reverse it later._
 - **Choice:**
   - Add CPU `RNNoiseFilter` (`pipecat-ai[rnnoise]`) as `audio_in_filter` before Silero VAD when `audio.noise_suppression: true` in `config/models.yaml`, with a warning log + no-op `None` fallback if native `pyrnnoise` is unavailable, plus configurable Silero VAD thresholds (`confidence`, `start_secs`, `stop_secs`).
   - Add `SessionState.EXECUTING` (`IDLE -> LISTENING -> THINKING -> EXECUTING -> SPEAKING -> IDLE`) and `ServerEventType.THINKING_STATUS` (`{"summary": str}`) while keeping `shared/protocol.md` read-only. Never stream raw LLM chain-of-thought to TTS.
+  - Use a voice-first `llm.system_prompt` (`max_tokens: 200`) and a 15-minute SQLite `sessions`/`turns` resume window paired with Pinecone integrated inference (`upsert_records` on session close / `save_fact`).
   - Defer multi-agent `SpeechQueue` and Android notification TTS to Phase 3.
 - **Why:** Suppresses background noise before VAD to prevent false barge-ins, prepares the state machine for Phase 3 tool calls without refactors, and avoids exposing raw reasoning tokens to speech output.
 - **Reversible:** Yes — toggle `audio.noise_suppression: false` or adjust `audio.vad` in `config/models.yaml`.

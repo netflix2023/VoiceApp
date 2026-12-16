@@ -1,6 +1,11 @@
 # Changelog
 
 ## 2026-12-16
+- **Phase 2 Task 3 (3-Tier Memory: RAM + SQLite + Pinecone Integrated Inference):**
+  - Added `pinecone` (`11.0.0`) to `python-server/pyproject.toml` and synced `.venv`; ignored `python-server/.data/` in `.gitignore`.
+  - Updated `config/models.yaml` and `config/loader.py` with voice-first `llm.system_prompt` (`max_tokens: 200`), `memory.sqlite_path`, and `memory.resume_window_minutes: 15`.
+  - Implemented `agent/memory.py` (`MemoryHit`, `MemoryStore`, `HybridMemoryStore`) with SQLite `sessions`/`turns`, 15-minute mobile-drop resume, Pinecone integrated inference `search`/`upsert_records`, extractive session summary fallback, and offline graceful degradation.
+  - Wired `HybridMemoryStore` into `voice/pipeline.py` and `voice/server.py` (turn logging, `truncated=True` on barge-in, memory recall + `THINKING_STATUS`, and archive on disconnect); verified all 27 tests passing (`tests/test_memory.py` included).
 - **Phase 2 Task 2 (Pipecat Voice Loop & Local WAV Loopback Harness):**
   - Updated `python-server/pyproject.toml` with `pipecat-ai[deepgram,cartesia,openai,silero,rnnoise]` (`1.18.0`, `pyrnnoise==0.4.6`) and `websockets`, synced into local `.venv`.
   - Updated `config/models.yaml` and `config/loader.py` with Cartesia `sonic-3.6`, approved voice UUIDs (`Skylar`, `Daniel`, `Archie`), and `audio` settings (`noise_suppression`, Silero VAD thresholds).

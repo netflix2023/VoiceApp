@@ -14,10 +14,12 @@ from pipecat.frames.frames import (
     Frame,
     InputAudioRawFrame,
     InterruptionFrame,
+    LLMTextFrame,
     OutputAudioRawFrame,
     OutputTransportMessageFrame,
     OutputTransportMessageUrgentFrame,
     TTSUpdateSettingsFrame,
+    TranscriptionFrame,
     UserStartedSpeakingFrame,
     UserStoppedSpeakingFrame,
 )
@@ -39,6 +41,7 @@ from pipecat.transports.websocket.fastapi import (
 )
 from pydantic import ValidationError
 
+from agent.memory import MemoryHit, MemoryStore
 from config.loader import AppConfig
 from voice.protocol import (
     CHANNELS,
@@ -69,6 +72,7 @@ class VoiceAppFrameSerializer(FrameSerializer):
         session: VoiceSessionManager,
         on_events: EventEmitter | None = None,
         on_fatal_error: Callable[[], Awaitable[None]] | None = None,
+        on_session_activated: Callable[[], Awaitable[list[ServerEvent]]] | None = None,
     ) -> None:
         super().__init__(
             FrameSerializer.InputParams(
@@ -79,6 +83,7 @@ class VoiceAppFrameSerializer(FrameSerializer):
         self._session = session
         self._on_events = on_events
         self._on_fatal_error = on_fatal_error
+        self._on_session_activated = on_session_activated
 
     async def serialize(self, frame: Frame) -> str | bytes | None:
         if self.should_ignore_frame(frame):
@@ -119,6 +124,14 @@ class VoiceAppFrameSerializer(FrameSerializer):
         if events and self._on_events is not None:
             await self._on_events(events)
 
+        if (
+            event.type in {ClientEventType.SESSION_START, ClientEventType.WAKE_TRIGGERED}
+            and self._on_session_activated is not None
+        ):
+            memory_events = await self._on_session_activated()
+            if memory_events and self._on_events is not None:
+                await self._on_events(memory_events)
+
         if event.type == ClientEventType.BARGE_IN:
             return InterruptionFrame()
         if event.type == ClientEventType.SET_VOICE:
@@ -146,25 +159,48 @@ class VoiceAppFrameSerializer(FrameSerializer):
 
 
 class SessionBridgeProcessor(FrameProcessor):
-    """Synchronizes Pipecat speaking/interruption frames with VoiceSessionManager."""
+    """Synchronizes Pipecat frames with VoiceSessionManager and optional MemoryStore."""
 
-    def __init__(self, session: VoiceSessionManager) -> None:
+    def __init__(
+        self,
+        session: VoiceSessionManager,
+        memory_store: MemoryStore | None = None,
+    ) -> None:
         super().__init__()
         self._session = session
+        self._memory_store = memory_store
+        self._assistant_buffer: list[str] = []
 
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)
 
-        if isinstance(frame, UserStoppedSpeakingFrame):
+        if isinstance(frame, TranscriptionFrame) and frame.text.strip():
+            if self._memory_store is not None:
+                self._memory_store.append_turn(
+                    self._session.session_id, "user", frame.text.strip()
+                )
+        elif isinstance(frame, LLMTextFrame) and frame.text:
+            self._assistant_buffer.append(frame.text)
+        elif isinstance(frame, UserStoppedSpeakingFrame):
             await self._emit_user_stopped()
         elif isinstance(frame, BotStartedSpeakingFrame):
             await self._emit_bot_started()
         elif isinstance(frame, (UserStartedSpeakingFrame, InterruptionFrame)):
+            self._flush_assistant_turn(truncated=True)
             await self._emit_barge_in_if_speaking()
         elif isinstance(frame, BotStoppedSpeakingFrame):
+            self._flush_assistant_turn(truncated=False)
             await self._emit_bot_stopped()
 
         await self.push_frame(frame, direction)
+
+    def _flush_assistant_turn(self, truncated: bool) -> None:
+        text = "".join(self._assistant_buffer).strip()
+        self._assistant_buffer.clear()
+        if text and self._memory_store is not None:
+            self._memory_store.append_turn(
+                self._session.session_id, "assistant", text, truncated=truncated
+            )
 
     async def _emit_user_stopped(self) -> None:
         if self._session.state != SessionState.LISTENING:
@@ -227,14 +263,17 @@ class VoicePipelineFactory:
         llm_factory: LlmFactory | None = None,
         tts_factory: TtsFactory | None = None,
         allow_interruptions: bool = True,
+        memory_store: MemoryStore | None = None,
     ) -> None:
         self.config = config
         self.allow_interruptions = allow_interruptions
+        self.memory_store = memory_store
         self._stt_factory = stt_factory or self._default_stt_factory
         self._llm_factory = llm_factory or self._default_llm_factory
         self._tts_factory = tts_factory or self._default_tts_factory
         self._active_task: PipelineTask | None = None
         self._active_session: VoiceSessionManager | None = None
+        self.active_context: LLMContext | None = None
 
     def has_credentials(self) -> bool:
         """Return True if STT, LLM, and TTS API keys are present in environment."""
@@ -276,10 +315,14 @@ class VoicePipelineFactory:
         async def close_on_errors() -> None:
             await ws.close(code=1008)
 
+        async def activate_memory() -> list[ServerEvent]:
+            return await self.hydrate_session_memory(session)
+
         serializer = VoiceAppFrameSerializer(
             session=session,
             on_events=emit_events,
             on_fatal_error=close_on_errors,
+            on_session_activated=activate_memory,
         )
         audio_in_filter = self.create_audio_in_filter()
         transport = FastAPIWebsocketTransport(
@@ -314,18 +357,19 @@ class VoicePipelineFactory:
             messages=[
                 {
                     "role": "system",
-                    "content": (
-                        "You are a concise, helpful hands-free voice assistant. "
-                        "Keep responses natural and brief for spoken audio."
-                    ),
+                    "content": self.config.llm.system_prompt,
                 }
             ]
         )
+        self.active_context = context
+        self._hydrate_context_sync(session, context, recall_query="user preferences")
         aggregator = LLMContextAggregatorPair(
             context,
             user_params=LLMUserAggregatorParams(vad_analyzer=vad),
         )
-        bridge = SessionBridgeProcessor(session=session)
+        bridge = SessionBridgeProcessor(
+            session=session, memory_store=self.memory_store
+        )
 
         pipeline = Pipeline(
             [
@@ -349,6 +393,51 @@ class VoicePipelineFactory:
         self._active_task = task
         self._active_session = session
         return task
+
+    async def hydrate_session_memory(
+        self,
+        session: VoiceSessionManager,
+        recall_query: str = "user preferences and context",
+    ) -> list[ServerEvent]:
+        """Rehydrate SQLite recent turns + Pinecone memories into active_context."""
+        if self.memory_store is None or self.active_context is None:
+            return []
+        hits = self._hydrate_context_sync(
+            session, self.active_context, recall_query=recall_query
+        )
+        if not hits:
+            return []
+        return [
+            ServerEvent(
+                type=ServerEventType.THINKING_STATUS,
+                payload={"summary": f"Recalled {len(hits)} memories from history."},
+            )
+        ]
+
+    def _hydrate_context_sync(
+        self,
+        session: VoiceSessionManager,
+        context: LLMContext,
+        recall_query: str,
+    ) -> list[MemoryHit]:
+        if self.memory_store is None:
+            return []
+        hits = self.memory_store.recall(
+            recall_query, top_k=self.config.memory.top_k
+        )
+        system_content = self.config.llm.system_prompt
+        if hits:
+            bullets = "\n".join(f"- {h.text}" for h in hits)
+            system_content = f"{system_content}\n\nRecalled memory:\n{bullets}"
+        recent = self.memory_store.get_recent_turns(
+            session.session_id,
+            limit=10,
+            max_age_minutes=self.config.memory.resume_window_minutes,
+        )
+        context.set_messages(
+            [{"role": "system", "content": system_content}, *recent]
+        )
+        return hits
 
     async def switch_voice(self, voice_id: str) -> None:
         """Update the active session and TTS processor voice at runtime."""
@@ -380,6 +469,10 @@ class VoicePipelineFactory:
             api_key=os.getenv(config.llm.api_key_env, ""),
             base_url=config.llm.base_url,
             model=config.llm.model,
+            params=OpenAILLMService.InputParams(
+                temperature=config.llm.temperature,
+                max_tokens=config.llm.max_tokens,
+            ),
         )
 
     @staticmethod

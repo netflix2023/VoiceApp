@@ -11,6 +11,7 @@ dependencies = [
     "python-dotenv>=1.0.1",
     "pipecat-ai[deepgram,cartesia,openai,silero,rnnoise]>=0.0.50",
     "websockets>=13.0",
+    "pinecone>=5.0.0",
 ]
 
 [project.optional-dependencies]
