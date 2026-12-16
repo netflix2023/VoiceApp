@@ -69,10 +69,7 @@ def create_app(
         await websocket.accept()
         session = VoiceSessionManager(app_config)
         app.state.active_session = session
-        active_task = None
-        watchdog = asyncio.create_task(
-            _idle_watchdog(websocket, session, lambda: active_task)
-        )
+        watchdog = asyncio.create_task(_idle_watchdog(websocket, session))
 
         try:
             if use_pipeline and factory is not None:
@@ -85,7 +82,7 @@ def create_app(
             pass
         finally:
             watchdog.cancel()
-            store.summarize_and_archive(session.session_id)
+            await asyncio.to_thread(store.summarize_and_archive, session.session_id)
             if app.state.active_session is session:
                 app.state.active_session = None
 
@@ -108,7 +105,6 @@ def _is_authorized(websocket: WebSocket, config: AppConfig) -> bool:
 async def _idle_watchdog(
     websocket: WebSocket,
     session: VoiceSessionManager,
-    get_task: Any,
 ) -> None:
     try:
         while True:
@@ -116,10 +112,6 @@ async def _idle_watchdog(
             events = session.check_idle_timeout()
             if events:
                 await _send_events(websocket, events)
-                task = get_task()
-                if task is not None:
-                    await task.cancel()
-                break
     except (asyncio.CancelledError, WebSocketDisconnect, RuntimeError):
         pass
 
@@ -163,7 +155,7 @@ def _handle_text_message(
             [
                 ServerEvent(
                     type=ServerEventType.ERROR,
-                    payload={"code": "INVALID_EVENT", "message": str(exc)},
+                    payload={"code": "INVALID_EVENT", "message": str(exc), "recoverable": True},
                 )
             ],
             False,
@@ -180,7 +172,7 @@ def _handle_binary_message(
             [
                 ServerEvent(
                     type=ServerEventType.ERROR,
-                    payload={"code": "INVALID_AUDIO_FRAME", "message": str(exc)},
+                    payload={"code": "INVALID_AUDIO_FRAME", "message": str(exc), "recoverable": True},
                 )
             ],
             False,

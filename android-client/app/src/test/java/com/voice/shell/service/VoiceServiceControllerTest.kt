@@ -7,6 +7,10 @@ import com.voice.shell.audio.AudioInputPreference
 import com.voice.shell.audio.AudioInputRoute
 import com.voice.shell.audio.AudioInputType
 import com.voice.shell.audio.PcmAudioFormat
+import com.voice.shell.network.ClientEvent
+import com.voice.shell.network.ConnectionState
+import com.voice.shell.network.ServerMessage
+import com.voice.shell.network.VoiceTransport
 import com.voice.shell.wake.ModeStateMachine
 import com.voice.shell.wake.ShellMode
 import com.voice.shell.wake.VoicePhase
@@ -440,6 +444,270 @@ class VoiceServiceControllerTest {
                 base.copy(activeInput = AudioInputRoute(AudioInputType.BUILTIN_MIC, "Phone Mic", false)),
             ),
         )
+        assertTrue(shouldUpdateForegroundNotification(base, base.copy(connectionState = ConnectionState.CONNECTED)))
+    }
+
+    @Test
+    fun connectServerDisablesLoopbackOnWakeAndGatesIdleWakeUntilTrigger() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val capture = FakeAudioCaptureDriver()
+        val feedback = FakeAudioFeedbackDriver()
+        val wake = FakeWakeDetector()
+        val transport = FakeVoiceTransport()
+        val controller = VoiceSessionOrchestrator(
+            captureDriver = capture,
+            feedbackDriver = feedback,
+            wakeDetector = wake,
+            modeStateMachine = ModeStateMachine(),
+            hapticFeedback = RecordingHaptics(),
+            transport = transport,
+            dispatcher = dispatcher,
+        )
+
+        assertTrue(controller.state.value.loopbackOnWake)
+        controller.connectServer("wss://modal.example/ws/voice", authToken = "tok-1")
+        testScheduler.runCurrent()
+
+        assertEquals("wss://modal.example/ws/voice", controller.state.value.serverUrl)
+        assertEquals("wss://modal.example/ws/voice", transport.lastConnectedUrl)
+        assertEquals("tok-1", transport.lastAuthToken)
+        assertEquals(ConnectionState.CONNECTED, controller.state.value.connectionState)
+        assertFalse(controller.state.value.loopbackOnWake)
+
+        assertTrue(controller.startSession(ShellMode.IDLE_WAKE).isSuccess)
+        testScheduler.runCurrent()
+
+        // While waiting for wake word in IDLE_WAKE, frames feed wake detector only — zero audio hits network.
+        val idleFrame = generateSineFrame(amplitude = 8_000)
+        capture.emitFrame(idleFrame)
+        testScheduler.runCurrent()
+        assertEquals(1, wake.processedFrames.size)
+        assertTrue(transport.sentAudioFrames.isEmpty())
+        assertTrue(transport.sentEvents.isEmpty())
+
+        // Wake fires -> sends SessionStart("command"), stays out of echo loopback, streams active PCM.
+        wake.triggerWake()
+        testScheduler.runCurrent()
+        assertFalse(controller.state.value.isLoopbackActive)
+        assertEquals(VoicePhase.LISTENING, controller.state.value.phase)
+        assertEquals(listOf(ClientEvent.SessionStart(mode = "command", voiceId = "assistant")), transport.sentEvents)
+
+        val liveFrame = generateSineFrame(amplitude = 10_000)
+        capture.emitFrame(liveFrame)
+        testScheduler.runCurrent()
+        assertEquals(1, transport.sentAudioFrames.size)
+        assertTrue(liveFrame.contentEquals(transport.sentAudioFrames[0]))
+
+        controller.release()
+    }
+
+    @Test
+    fun sequentialTtsQueuePlaysChunksAndFlushesImmediatelyOnAudioStopAndBargeIn() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val capture = FakeAudioCaptureDriver()
+        val feedback = FakeAudioFeedbackDriver(suspendPcm = true)
+        val wake = FakeWakeDetector()
+        val transport = FakeVoiceTransport()
+        val controller = VoiceSessionOrchestrator(
+            captureDriver = capture,
+            feedbackDriver = feedback,
+            wakeDetector = wake,
+            modeStateMachine = ModeStateMachine(),
+            hapticFeedback = RecordingHaptics(),
+            transport = transport,
+            dispatcher = dispatcher,
+        )
+
+        controller.connectServer("wss://modal.example/ws/voice")
+        assertTrue(controller.startSession(ShellMode.LIVE).isSuccess)
+        testScheduler.runCurrent()
+
+        val chunk1 = generateSineFrame(amplitude = 3_000)
+        val chunk2 = generateSineFrame(amplitude = 4_000)
+        val chunk3 = generateSineFrame(amplitude = 5_000)
+        transport.emitIncoming(ServerMessage.StateChanged("speaking"))
+        transport.emitIncoming(ServerMessage.ThinkingStatus("Recalled 2 memories"))
+        transport.emitIncoming(ServerMessage.AudioChunk(chunk1))
+        transport.emitIncoming(ServerMessage.AudioChunk(chunk2))
+        transport.emitIncoming(ServerMessage.AudioChunk(chunk3))
+        testScheduler.runCurrent()
+
+        assertEquals(VoicePhase.SPEAKING, controller.state.value.phase)
+        assertEquals("Recalled 2 memories", controller.state.value.thinkingSummary)
+        // Complete chunk1 only -> chunk2 begins playing and suspends cleanly on gate.
+        assertTrue(feedback.completeNextSuspendedPcm())
+        testScheduler.runCurrent()
+        assertEquals(1, feedback.playedPcmChunks.size)
+        assertTrue(chunk1.contentEquals(feedback.playedPcmChunks[0]))
+
+        // Server AudioStop flushes active chunk2 + queued chunk3 immediately without playing them.
+        val stopsBefore = feedback.stopPlaybackCalls
+        transport.emitIncoming(ServerMessage.AudioStop("barge_in"))
+        testScheduler.runCurrent()
+        assertEquals(stopsBefore + 1, feedback.stopPlaybackCalls)
+        assertNull(controller.state.value.thinkingSummary)
+        assertEquals(1, feedback.playedPcmChunks.size)
+
+        // UI triggerBargeIn flushes a second TTS burst and emits ClientEvent.BargeIn("ui").
+        transport.emitIncoming(ServerMessage.StateChanged("speaking"))
+        transport.emitIncoming(ServerMessage.AudioChunk(chunk2))
+        transport.emitIncoming(ServerMessage.AudioChunk(chunk3))
+        testScheduler.runCurrent()
+        controller.triggerBargeIn()
+        testScheduler.runCurrent()
+        assertEquals(stopsBefore + 2, feedback.stopPlaybackCalls)
+        assertEquals(VoicePhase.LISTENING, controller.state.value.phase)
+        assertTrue(transport.sentEvents.any { it == ClientEvent.BargeIn(source = "ui") })
+        assertEquals(1, feedback.playedPcmChunks.size)
+
+        controller.release()
+    }
+
+    @Test
+    fun serverStateIdleAfterSpeakingDrainsQueuedPcmBeforeRearmingIdleWake() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val capture = FakeAudioCaptureDriver()
+        val feedback = FakeAudioFeedbackDriver(suspendPcm = true)
+        val wake = FakeWakeDetector()
+        val transport = FakeVoiceTransport()
+        val controller = VoiceSessionOrchestrator(
+            captureDriver = capture,
+            feedbackDriver = feedback,
+            wakeDetector = wake,
+            modeStateMachine = ModeStateMachine(),
+            hapticFeedback = RecordingHaptics(),
+            transport = transport,
+            dispatcher = dispatcher,
+        )
+
+        controller.connectServer("wss://modal.example/ws/voice")
+        assertTrue(controller.startSession(ShellMode.IDLE_WAKE).isSuccess)
+        testScheduler.runCurrent()
+        wake.triggerWake()
+        testScheduler.runCurrent()
+
+        val ttsChunk = generateSineFrame(amplitude = 6_000)
+        transport.emitIncoming(ServerMessage.StateChanged("speaking"))
+        transport.emitIncoming(ServerMessage.AudioChunk(ttsChunk))
+        transport.emitIncoming(ServerMessage.StateChanged("idle"))
+        testScheduler.runCurrent()
+
+        // Wake detector must stay disarmed and media ducked until buffered TTS finishes playing.
+        assertFalse(wake.isListening.value)
+        assertTrue(controller.state.value.isMediaDucked)
+        assertTrue(feedback.playedPcmChunks.isEmpty())
+
+        assertTrue(feedback.completeNextSuspendedPcm())
+        testScheduler.runCurrent()
+
+        assertEquals(1, feedback.playedPcmChunks.size)
+        assertEquals(VoicePhase.IDLE, controller.state.value.phase)
+        assertFalse(controller.state.value.isMediaDucked)
+        assertTrue(wake.isListening.value)
+
+        controller.release()
+    }
+
+    @Test
+    fun pushToTalkAndSetVoiceEmitCanonicalBridgeControlEvents() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val capture = FakeAudioCaptureDriver()
+        val transport = FakeVoiceTransport()
+        val controller = VoiceSessionOrchestrator(
+            captureDriver = capture,
+            feedbackDriver = FakeAudioFeedbackDriver(),
+            wakeDetector = FakeWakeDetector(),
+            modeStateMachine = ModeStateMachine(),
+            hapticFeedback = RecordingHaptics(),
+            transport = transport,
+            dispatcher = dispatcher,
+        )
+
+        controller.connectServer("wss://modal.example/ws/voice")
+        assertTrue(controller.startSession(ShellMode.PUSH_TO_TALK).isSuccess)
+        testScheduler.runCurrent()
+
+        controller.setVoice("coach")
+        testScheduler.runCurrent()
+        assertEquals("coach", controller.state.value.voiceId)
+        assertTrue(transport.sentEvents.contains(ClientEvent.VoiceSet("coach")))
+
+        controller.setPushToTalk(true)
+        testScheduler.runCurrent()
+        assertTrue(transport.sentEvents.contains(ClientEvent.SessionStart(mode = "push_to_talk", voiceId = "coach")))
+
+        val pttFrame = generateSineFrame(amplitude = 9_500)
+        capture.emitFrame(pttFrame)
+        testScheduler.runCurrent()
+        assertEquals(1, transport.sentAudioFrames.size)
+
+        controller.setPushToTalk(false)
+        testScheduler.runCurrent()
+        assertTrue(transport.sentEvents.contains(ClientEvent.EndOfUtterance()))
+
+        controller.disconnectServer()
+        testScheduler.runCurrent()
+        assertTrue(transport.sentEvents.any { it is ClientEvent.SessionStop })
+        assertEquals(ConnectionState.DISCONNECTED, controller.state.value.connectionState)
+
+        controller.release()
+        assertEquals(1, transport.releaseCalls)
+    }
+
+    @Test
+    fun silentModeSuppressesTtsSupportsTextInputAndCapsRollingTranscripts() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val capture = FakeAudioCaptureDriver()
+        val feedback = FakeAudioFeedbackDriver()
+        val transport = FakeVoiceTransport()
+        val controller = VoiceSessionOrchestrator(
+            captureDriver = capture,
+            feedbackDriver = feedback,
+            wakeDetector = FakeWakeDetector(),
+            modeStateMachine = ModeStateMachine(),
+            hapticFeedback = RecordingHaptics(),
+            transport = transport,
+            dispatcher = dispatcher,
+        )
+
+        controller.connectServer("wss://modal.example/ws/voice")
+        assertTrue(controller.startSession(ShellMode.SILENT).isSuccess)
+        testScheduler.runCurrent()
+        assertTrue(transport.sentEvents.contains(ClientEvent.SessionStart(mode = "silent", voiceId = "assistant")))
+
+        assertFalse(controller.sendTextInput("   "))
+        assertTrue(controller.sendTextInput("  Check build status  "))
+        testScheduler.runCurrent()
+        assertEquals(VoicePhase.THINKING, controller.state.value.phase)
+        assertTrue(transport.sentEvents.contains(ClientEvent.TextInput("Check build status")))
+
+        // TTS PCM audio chunks and earcons stay suppressed in SILENT mode.
+        transport.emitIncoming(ServerMessage.AudioChunk(generateSineFrame(amplitude = 5_000)))
+        transport.emitIncoming(ServerMessage.CuePlay("done"))
+        testScheduler.runCurrent()
+        assertTrue(feedback.playedPcmChunks.isEmpty())
+        assertTrue(feedback.playedCues.isEmpty())
+
+        // Partial transcripts update in place for same role; final replaces trailing partial; list caps at 30.
+        transport.emitIncoming(ServerMessage.Transcript(role = "assistant", text = "He", isFinal = false))
+        transport.emitIncoming(ServerMessage.Transcript(role = "assistant", text = "Hello", isFinal = false))
+        testScheduler.runCurrent()
+        assertEquals(listOf(TranscriptEntry("assistant", "Hello", isFinal = false)), controller.state.value.transcripts)
+
+        transport.emitIncoming(ServerMessage.Transcript(role = "assistant", text = "Hello world!", isFinal = true))
+        testScheduler.runCurrent()
+        assertEquals(listOf(TranscriptEntry("assistant", "Hello world!", isFinal = true)), controller.state.value.transcripts)
+
+        for (i in 1..35) {
+            transport.emitIncoming(ServerMessage.Transcript(role = "user", text = "msg-$i", isFinal = true))
+        }
+        testScheduler.runCurrent()
+        val transcripts = controller.state.value.transcripts
+        assertEquals(30, transcripts.size)
+        assertEquals("msg-6", transcripts.first().text)
+        assertEquals("msg-35", transcripts.last().text)
+
+        controller.release()
     }
 
     private fun generateSineFrame(amplitude: Int, frequencyHz: Double = 440.0): ByteArray {
@@ -540,6 +808,63 @@ class VoiceServiceControllerTest {
             ducked = false
             playbackGate?.complete(Unit)
             playbackGate = null
+        }
+
+        fun finishCurrentPcm(): Boolean = completeNextSuspendedPcm()
+
+        fun completeNextSuspendedPcm(): Boolean {
+            val gate = playbackGate ?: return false
+            playbackGate = null
+            gate.complete(Unit)
+            return true
+        }
+    }
+
+    private class FakeVoiceTransport : VoiceTransport {
+        private val _connectionState = MutableStateFlow(ConnectionState.DISCONNECTED)
+        override val connectionState: StateFlow<ConnectionState> = _connectionState.asStateFlow()
+
+        private val _incoming = MutableSharedFlow<ServerMessage>(extraBufferCapacity = 64)
+        override val incoming: Flow<ServerMessage> = _incoming.asSharedFlow()
+
+        var lastConnectedUrl: String? = null
+            private set
+        var lastAuthToken: String? = null
+            private set
+        val sentAudioFrames = mutableListOf<ByteArray>()
+        val sentEvents = mutableListOf<ClientEvent>()
+        var releaseCalls = 0
+            private set
+
+        override fun connect(serverUrl: String, authToken: String?) {
+            lastConnectedUrl = serverUrl
+            lastAuthToken = authToken
+            _connectionState.value = ConnectionState.CONNECTED
+        }
+
+        override fun disconnect() {
+            _connectionState.value = ConnectionState.DISCONNECTED
+        }
+
+        override fun sendAudio(pcmFrame: ByteArray): Boolean {
+            if (_connectionState.value != ConnectionState.CONNECTED) return false
+            sentAudioFrames += pcmFrame
+            return true
+        }
+
+        override fun sendEvent(event: ClientEvent): Boolean {
+            if (_connectionState.value != ConnectionState.CONNECTED) return false
+            sentEvents += event
+            return true
+        }
+
+        override fun release() {
+            releaseCalls += 1
+            _connectionState.value = ConnectionState.DISCONNECTED
+        }
+
+        suspend fun emitIncoming(message: ServerMessage) {
+            _incoming.emit(message)
         }
     }
 

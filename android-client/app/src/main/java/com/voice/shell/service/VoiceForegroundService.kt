@@ -26,6 +26,11 @@ import com.voice.shell.audio.AudioCue
 import com.voice.shell.audio.AudioFeedbackDriver
 import com.voice.shell.audio.AudioInputPreference
 import com.voice.shell.audio.PcmAudioFormat
+import com.voice.shell.network.ClientEvent
+import com.voice.shell.network.ConnectionState
+import com.voice.shell.network.OkHttpVoiceTransport
+import com.voice.shell.network.ServerMessage
+import com.voice.shell.network.VoiceTransport
 import com.voice.shell.wake.ModeEvent
 import com.voice.shell.wake.ModeState
 import com.voice.shell.wake.ModeStateMachine
@@ -37,6 +42,7 @@ import com.voice.shell.wake.createDefaultWakeWordEngine
 import com.voice.shell.wake.rmsToDisplayLevel
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -46,6 +52,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -61,7 +68,8 @@ internal fun shouldUpdateForegroundNotification(previous: ShellState?, current: 
     return previous.isServiceRunning != current.isServiceRunning ||
         previous.mode != current.mode ||
         previous.phase != current.phase ||
-        previous.activeInput != current.activeInput
+        previous.activeInput != current.activeInput ||
+        previous.connectionState != current.connectionState
 }
 
 internal enum class HapticCue {
@@ -75,8 +83,8 @@ internal fun interface HapticFeedback {
 }
 
 /**
- * Pure-Kotlin coordinator implementing [VoiceServiceController] so all audio/wake/haptic
- * transitions are deterministic and JVM-testable outside Android's [Service] lifecycle.
+ * Pure-Kotlin coordinator implementing [VoiceServiceController] so all audio, wake, haptic,
+ * and transport transitions are deterministic and JVM-testable outside Android's [Service].
  */
 internal class VoiceSessionOrchestrator(
     private val captureDriver: AudioCaptureDriver,
@@ -84,13 +92,24 @@ internal class VoiceSessionOrchestrator(
     private val wakeDetector: WakeDetector,
     private val modeStateMachine: ModeStateMachine,
     private val hapticFeedback: HapticFeedback,
+    private val transport: VoiceTransport? = null,
     private val onStateChanged: (ShellState) -> Unit = {},
     dispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) : VoiceServiceController {
 
+    private sealed interface TtsQueueItem {
+        val generation: Long
+
+        data class Audio(override val generation: Long, val pcm: ByteArray) : TtsQueueItem
+        data class TurnEnd(override val generation: Long) : TtsQueueItem
+    }
+
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val sessionMutex = Mutex()
+    private val transcriptLock = Any()
     private val released = AtomicBoolean(false)
+    private val ttsGeneration = AtomicLong(0L)
+    private val ttsChannel = Channel<TtsQueueItem>(Channel.UNLIMITED)
 
     private val isMediaDucked = MutableStateFlow(false)
     private val inputPreference = MutableStateFlow(AudioInputPreference.AUTO)
@@ -98,7 +117,15 @@ internal class VoiceSessionOrchestrator(
     private val loopbackOnWake = MutableStateFlow(true)
     private val vadLevel = MutableStateFlow(0f)
     private val lastError = MutableStateFlow<String?>(null)
+    private val serverUrl = MutableStateFlow("")
+    private val voiceId = MutableStateFlow(DEFAULT_VOICE_ID)
+    private val thinkingSummary = MutableStateFlow<String?>(null)
+    private val transcripts = MutableStateFlow<List<TranscriptEntry>>(emptyList())
+
     private var loopbackJob: Job? = null
+    @Volatile
+    private var activePlayJob: Job? = null
+    private var lastConnectionState: ConnectionState = transport?.connectionState?.value ?: ConnectionState.DISCONNECTED
 
     private val _state = MutableStateFlow(buildSnapshot())
     override val state: StateFlow<ShellState> = _state.asStateFlow()
@@ -115,6 +142,10 @@ internal class VoiceSessionOrchestrator(
                     wakeDetector.isListening.value
                 ) {
                     wakeDetector.processFrame(frame)
+                }
+
+                if (shouldStreamAudioUplink(snapshot)) {
+                    transport?.sendAudio(frame)
                 }
             }
         }
@@ -139,6 +170,58 @@ internal class VoiceSessionOrchestrator(
                 publishState()
             }
         }
+
+        scope.launch {
+            for (item in ttsChannel) {
+                if (released.get() || item.generation != ttsGeneration.get()) continue
+                when (item) {
+                    is TtsQueueItem.Audio -> {
+                        if (modeStateMachine.state.value.mode == ShellMode.SILENT) continue
+                        val playJob = scope.launch { feedbackDriver.playPcm(item.pcm) }
+                        activePlayJob = playJob
+                        try {
+                            playJob.join()
+                        } finally {
+                            if (activePlayJob === playJob) {
+                                activePlayJob = null
+                            }
+                        }
+                    }
+
+                    is TtsQueueItem.TurnEnd -> {
+                        if (item.generation == ttsGeneration.get()) {
+                            thinkingSummary.value = null
+                            notifyTurnCompleted()
+                        }
+                    }
+                }
+            }
+        }
+
+        transport?.let { activeTransport ->
+            scope.launch {
+                activeTransport.connectionState.collect { next ->
+                    val becameConnected =
+                        lastConnectionState != ConnectionState.CONNECTED && next == ConnectionState.CONNECTED
+                    lastConnectionState = next
+                    if (becameConnected) {
+                        loopbackOnWake.value = false
+                        lastError.value = null
+                        val currentMode = modeStateMachine.state.value
+                        if (currentMode.isActive && (currentMode.mode == ShellMode.LIVE || currentMode.mode == ShellMode.SILENT)) {
+                            sendSessionStartIfConnected(currentMode.mode)
+                        }
+                    }
+                    publishState()
+                }
+            }
+
+            scope.launch {
+                activeTransport.incoming.collect { message ->
+                    handleServerMessage(message)
+                }
+            }
+        }
     }
 
     override suspend fun startSession(mode: ShellMode): Result<Unit> = sessionMutex.withLock {
@@ -147,10 +230,15 @@ internal class VoiceSessionOrchestrator(
         }
 
         lastError.value = null
+        thinkingSummary.value = null
         cancelLoopbackLocked()
         modeStateMachine.dispatch(ModeEvent.SetMode(mode))
         modeStateMachine.dispatch(ModeEvent.SessionStarted)
-        return@withLock applyModeBehaviorLocked(mode)
+        val result = applyModeBehaviorLocked(mode)
+        if (result.isSuccess && (mode == ShellMode.LIVE || mode == ShellMode.SILENT)) {
+            sendSessionStartIfConnected(mode)
+        }
+        return@withLock result
     }
 
     override suspend fun stopSession() {
@@ -169,7 +257,13 @@ internal class VoiceSessionOrchestrator(
                 publishState()
                 return@withLock
             }
-            applyModeBehaviorLocked(mode)
+            val result = applyModeBehaviorLocked(mode)
+            if (result.isSuccess && transport?.connectionState?.value == ConnectionState.CONNECTED) {
+                transport.sendEvent(ClientEvent.ModeSet(mode = toWireMode(mode)))
+                if (mode == ShellMode.LIVE || mode == ShellMode.SILENT) {
+                    sendSessionStartIfConnected(mode)
+                }
+            }
         }
     }
 
@@ -179,7 +273,7 @@ internal class VoiceSessionOrchestrator(
             cancelLoopbackLocked()
             if (active) {
                 wakeDetector.stopListening()
-                feedbackDriver.stopPlayback()
+                flushTtsPlayback()
                 val captureResult = captureDriver.startCapture()
                 if (captureResult.isFailure) {
                     handleCaptureFailureLocked(captureResult.exceptionOrNull())
@@ -189,10 +283,14 @@ internal class VoiceSessionOrchestrator(
                 isMediaDucked.value = feedbackDriver.duckMedia()
                 feedbackDriver.playCue(AudioCue.LISTENING)
                 hapticFeedback.trigger(HapticCue.LISTENING)
+                sendSessionStartIfConnected(ShellMode.PUSH_TO_TALK)
             } else {
                 modeStateMachine.dispatch(ModeEvent.PushToTalkChanged(false))
                 captureDriver.stopCapture()
                 vadLevel.value = 0f
+                if (transport?.connectionState?.value == ConnectionState.CONNECTED) {
+                    transport.sendEvent(ClientEvent.EndOfUtterance())
+                }
             }
             publishState()
         }
@@ -237,7 +335,7 @@ internal class VoiceSessionOrchestrator(
             }
 
             wakeDetector.stopListening()
-            feedbackDriver.stopPlayback()
+            flushTtsPlayback()
             if (wasSessionActive) {
                 modeStateMachine.dispatch(ModeEvent.PhaseChanged(VoicePhase.LISTENING))
             }
@@ -267,7 +365,8 @@ internal class VoiceSessionOrchestrator(
     }
 
     override fun triggerBargeIn() {
-        feedbackDriver.stopPlayback()
+        flushTtsPlayback()
+        thinkingSummary.value = null
         loopbackJob?.cancel()
         loopbackJob = null
         isLoopbackActive.value = false
@@ -285,7 +384,57 @@ internal class VoiceSessionOrchestrator(
             feedbackDriver.playCue(AudioCue.LISTENING)
             hapticFeedback.trigger(HapticCue.LISTENING)
         }
+        if (transport?.connectionState?.value == ConnectionState.CONNECTED) {
+            transport.sendEvent(ClientEvent.BargeIn(source = "ui"))
+        }
         publishState()
+    }
+
+    override fun connectServer(serverUrl: String, authToken: String?) {
+        if (released.get()) return
+        val cleanUrl = serverUrl.trim()
+        this.serverUrl.value = cleanUrl
+        lastError.value = null
+        transport?.connect(cleanUrl, authToken)
+        publishState()
+    }
+
+    override fun disconnectServer() {
+        flushTtsPlayback()
+        thinkingSummary.value = null
+        val t = transport ?: run {
+            publishState()
+            return
+        }
+        if (t.connectionState.value == ConnectionState.CONNECTED) {
+            t.sendEvent(ClientEvent.SessionStop(reason = "user"))
+        }
+        t.disconnect()
+        publishState()
+    }
+
+    override fun setVoice(voiceId: String) {
+        val cleanVoice = voiceId.trim()
+        if (released.get() || cleanVoice.isEmpty()) return
+        this.voiceId.value = cleanVoice
+        if (transport?.connectionState?.value == ConnectionState.CONNECTED) {
+            transport.sendEvent(ClientEvent.VoiceSet(voiceId = cleanVoice))
+        }
+        publishState()
+    }
+
+    override fun sendTextInput(text: String): Boolean {
+        val cleanText = text.trim()
+        if (released.get() || cleanText.isEmpty()) return false
+        val activeTransport = transport ?: return false
+        if (activeTransport.connectionState.value != ConnectionState.CONNECTED) return false
+
+        val sent = activeTransport.sendEvent(ClientEvent.TextInput(text = cleanText))
+        if (sent && modeStateMachine.state.value.isActive) {
+            modeStateMachine.dispatch(ModeEvent.PhaseChanged(VoicePhase.THINKING))
+            publishState()
+        }
+        return sent
     }
 
     internal fun notifyPhase(phase: VoicePhase) {
@@ -343,17 +492,203 @@ internal class VoiceSessionOrchestrator(
 
     override fun release() {
         if (released.getAndSet(true)) return
+        ttsGeneration.incrementAndGet()
+        activePlayJob?.cancel()
+        activePlayJob = null
+        while (ttsChannel.tryReceive().isSuccess) {
+            // Drain pending queued PCM items
+        }
+        ttsChannel.close()
         loopbackJob?.cancel()
         loopbackJob = null
         scope.cancel()
+        transport?.release()
         wakeDetector.release()
         feedbackDriver.release()
         captureDriver.release()
         isMediaDucked.value = false
         isLoopbackActive.value = false
         vadLevel.value = 0f
+        thinkingSummary.value = null
         modeStateMachine.reset()
         publishState()
+    }
+
+    private fun shouldStreamAudioUplink(snapshot: ModeState): Boolean {
+        val activeTransport = transport ?: return false
+        return activeTransport.connectionState.value == ConnectionState.CONNECTED &&
+            snapshot.isActive &&
+            snapshot.mode != ShellMode.SILENT &&
+            snapshot.phase != VoicePhase.IDLE &&
+            !isLoopbackActive.value
+    }
+
+    private fun sendSessionStartIfConnected(mode: ShellMode) {
+        val activeTransport = transport ?: return
+        if (activeTransport.connectionState.value != ConnectionState.CONNECTED) return
+        activeTransport.sendEvent(
+            ClientEvent.SessionStart(
+                mode = toWireMode(mode),
+                voiceId = voiceId.value,
+            ),
+        )
+    }
+
+    private fun handleServerMessage(message: ServerMessage) {
+        if (released.get()) return
+        when (message) {
+            is ServerMessage.AudioChunk -> {
+                val snapshot = modeStateMachine.state.value
+                if (!snapshot.isActive || snapshot.mode == ShellMode.SILENT) return
+                isMediaDucked.value = feedbackDriver.duckMedia()
+                ttsChannel.trySend(TtsQueueItem.Audio(ttsGeneration.get(), message.pcm))
+                publishState()
+            }
+
+            is ServerMessage.AudioStop -> {
+                flushTtsPlayback()
+                thinkingSummary.value = null
+                publishState()
+            }
+
+            is ServerMessage.SessionReady -> {
+                if (message.voiceId.isNotBlank()) {
+                    voiceId.value = message.voiceId
+                }
+                lastError.value = null
+                publishState()
+            }
+
+            is ServerMessage.StateChanged -> handleRemoteStateChanged(message.state)
+
+            is ServerMessage.CuePlay -> handleRemoteCue(message.cue)
+
+            is ServerMessage.ThinkingStatus -> {
+                thinkingSummary.value = message.summary
+                publishState()
+            }
+
+            is ServerMessage.VoiceChanged -> {
+                voiceId.value = message.voiceId
+                publishState()
+            }
+
+            is ServerMessage.ModeChanged -> publishState()
+
+            is ServerMessage.Transcript -> appendTranscript(
+                role = message.role,
+                text = message.text,
+                isFinal = message.isFinal,
+            )
+
+            is ServerMessage.Error -> {
+                thinkingSummary.value = null
+                notifyError(message.message)
+            }
+
+            is ServerMessage.ConfirmRequest -> {
+                notifyPhase(VoicePhase.CONFIRM_NEEDED)
+            }
+
+            is ServerMessage.RpcRequest,
+            is ServerMessage.Pong,
+            is ServerMessage.Unknown -> Unit
+        }
+    }
+
+    private fun handleRemoteStateChanged(rawState: String) {
+        val snapshot = modeStateMachine.state.value
+        when (rawState.lowercase()) {
+            "idle" -> {
+                if (snapshot.phase == VoicePhase.SPEAKING || snapshot.phase == VoicePhase.THINKING) {
+                    ttsChannel.trySend(TtsQueueItem.TurnEnd(ttsGeneration.get()))
+                } else {
+                    thinkingSummary.value = null
+                    modeStateMachine.dispatch(ModeEvent.PhaseChanged(VoicePhase.IDLE))
+                    publishState()
+                }
+            }
+
+            "listening" -> {
+                if (snapshot.phase == VoicePhase.SPEAKING) {
+                    ttsChannel.trySend(TtsQueueItem.TurnEnd(ttsGeneration.get()))
+                } else {
+                    thinkingSummary.value = null
+                    modeStateMachine.dispatch(ModeEvent.PhaseChanged(VoicePhase.LISTENING))
+                    publishState()
+                }
+            }
+
+            "thinking", "executing" -> {
+                modeStateMachine.dispatch(ModeEvent.PhaseChanged(VoicePhase.THINKING))
+                publishState()
+            }
+
+            "speaking" -> {
+                thinkingSummary.value = null
+                if (snapshot.mode != ShellMode.SILENT) {
+                    isMediaDucked.value = feedbackDriver.duckMedia()
+                }
+                modeStateMachine.dispatch(ModeEvent.PhaseChanged(VoicePhase.SPEAKING))
+                publishState()
+            }
+
+            "error" -> {
+                thinkingSummary.value = null
+                notifyError("Server reported error state")
+            }
+        }
+    }
+
+    private fun handleRemoteCue(rawCue: String) {
+        val snapshot = modeStateMachine.state.value
+        val cue = when (rawCue.lowercase()) {
+            "listening" -> AudioCue.LISTENING
+            "thinking" -> AudioCue.THINKING
+            "done" -> AudioCue.DONE
+            "error" -> AudioCue.ERROR
+            "confirm_needed" -> AudioCue.CONFIRM_NEEDED
+            else -> return
+        }
+        if (cue == AudioCue.CONFIRM_NEEDED) {
+            hapticFeedback.trigger(HapticCue.CONFIRM_NEEDED)
+        } else if (cue == AudioCue.ERROR) {
+            hapticFeedback.trigger(HapticCue.ERROR)
+        }
+        if (snapshot.mode == ShellMode.SILENT) return
+        if (cue == AudioCue.LISTENING && snapshot.phase == VoicePhase.LISTENING) return
+        feedbackDriver.playCue(cue)
+    }
+
+    private fun appendTranscript(role: String, text: String, isFinal: Boolean) {
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        synchronized(transcriptLock) {
+            val current = transcripts.value.toMutableList()
+            val lastIdx = current.lastIndex
+            if (lastIdx >= 0 && current[lastIdx].role == role && !current[lastIdx].isFinal) {
+                current[lastIdx] = TranscriptEntry(role = role, text = clean, isFinal = isFinal)
+            } else {
+                current += TranscriptEntry(role = role, text = clean, isFinal = isFinal)
+            }
+            transcripts.value = if (current.size > MAX_TRANSCRIPT_ENTRIES) {
+                current.takeLast(MAX_TRANSCRIPT_ENTRIES)
+            } else {
+                current
+            }
+        }
+        publishState()
+    }
+
+    private fun flushTtsPlayback() {
+        ttsGeneration.incrementAndGet()
+        val job = activePlayJob
+        activePlayJob = null
+        job?.cancel()
+        feedbackDriver.stopPlayback()
+        while (ttsChannel.tryReceive().isSuccess) {
+            // Drain pending queued PCM items and turn markers
+        }
     }
 
     private suspend fun applyModeBehaviorLocked(mode: ShellMode): Result<Unit> {
@@ -395,7 +730,7 @@ internal class VoiceSessionOrchestrator(
 
             ShellMode.SILENT -> {
                 wakeDetector.stopListening()
-                feedbackDriver.stopPlayback()
+                flushTtsPlayback()
                 feedbackDriver.restoreMedia()
                 isMediaDucked.value = false
                 captureDriver.stopCapture()
@@ -413,7 +748,7 @@ internal class VoiceSessionOrchestrator(
                 return@withLock
             }
             wakeDetector.stopListening()
-            feedbackDriver.stopPlayback()
+            flushTtsPlayback()
             modeStateMachine.dispatch(ModeEvent.WakeDetected)
             isMediaDucked.value = feedbackDriver.duckMedia()
             feedbackDriver.playCue(AudioCue.LISTENING)
@@ -428,6 +763,8 @@ internal class VoiceSessionOrchestrator(
                         wasSessionActive = true,
                     )
                 }
+            } else {
+                sendSessionStartIfConnected(ShellMode.IDLE_WAKE)
             }
             publishState()
         }
@@ -527,13 +864,24 @@ internal class VoiceSessionOrchestrator(
     private suspend fun stopSessionLocked() {
         cancelLoopbackLocked()
         wakeDetector.stopListening()
-        feedbackDriver.stopPlayback()
+        flushTtsPlayback()
+        thinkingSummary.value = null
+        if (transport?.connectionState?.value == ConnectionState.CONNECTED) {
+            transport.sendEvent(ClientEvent.SessionStop(reason = "user"))
+        }
         feedbackDriver.restoreMedia()
         isMediaDucked.value = false
         captureDriver.stopCapture()
         vadLevel.value = 0f
         modeStateMachine.dispatch(ModeEvent.SessionStopped)
         publishState()
+    }
+
+    private fun toWireMode(mode: ShellMode): String = when (mode) {
+        ShellMode.IDLE_WAKE -> "command"
+        ShellMode.PUSH_TO_TALK -> "push_to_talk"
+        ShellMode.LIVE -> "live"
+        ShellMode.SILENT -> "silent"
     }
 
     private fun buildSnapshot(modeState: ModeState = modeStateMachine.state.value): ShellState =
@@ -549,6 +897,11 @@ internal class VoiceSessionOrchestrator(
             loopbackOnWake = loopbackOnWake.value,
             vadLevel = vadLevel.value,
             lastError = lastError.value,
+            connectionState = transport?.connectionState?.value ?: ConnectionState.DISCONNECTED,
+            serverUrl = serverUrl.value,
+            voiceId = voiceId.value,
+            thinkingSummary = thinkingSummary.value,
+            transcripts = transcripts.value,
         )
 
     private fun publishState() {
@@ -557,6 +910,11 @@ internal class VoiceSessionOrchestrator(
             _state.value = next
             onStateChanged(next)
         }
+    }
+
+    companion object {
+        private const val DEFAULT_VOICE_ID = "assistant"
+        private const val MAX_TRANSCRIPT_ENTRIES = 30
     }
 }
 
@@ -588,6 +946,7 @@ class VoiceForegroundService : Service() {
             wakeDetector = createDefaultWakeWordEngine(applicationContext),
             modeStateMachine = ModeStateMachine(),
             hapticFeedback = PlatformHapticFeedback(applicationContext),
+            transport = OkHttpVoiceTransport(),
             onStateChanged = { state ->
                 if (state.isServiceRunning && shouldUpdateForegroundNotification(lastNotifiedState, state)) {
                     lastNotifiedState = state
@@ -721,8 +1080,14 @@ class VoiceForegroundService : Service() {
             ShellMode.LIVE -> "Live conversation"
             ShellMode.SILENT -> "Silent mode"
         }
+        val netLabel = when (state.connectionState) {
+            ConnectionState.CONNECTED -> "online"
+            ConnectionState.CONNECTING -> "connecting"
+            ConnectionState.RECONNECTING -> "reconnecting"
+            ConnectionState.DISCONNECTED -> "local"
+        }
         val routeLabel = state.activeInput.label
-        return "$modeLabel · ${state.phase.name.lowercase()} · $routeLabel"
+        return "$modeLabel · ${state.phase.name.lowercase()} · $netLabel · $routeLabel"
     }
 
     companion object {

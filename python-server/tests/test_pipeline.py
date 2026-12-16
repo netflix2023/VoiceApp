@@ -10,10 +10,15 @@ from pipecat.frames.frames import (
     BotStartedSpeakingFrame,
     BotStoppedSpeakingFrame,
     Frame,
+    InterimTranscriptionFrame,
     InterruptionFrame,
+    LLMMessagesAppendFrame,
+    LLMFullResponseEndFrame,
+    LLMTextFrame,
     OutputAudioRawFrame,
     OutputTransportMessageUrgentFrame,
     TTSUpdateSettingsFrame,
+    TranscriptionFrame,
     UserStartedSpeakingFrame,
     UserStoppedSpeakingFrame,
 )
@@ -268,4 +273,122 @@ async def test_session_bridge_emits_thinking_status_on_user_stopped_speaking(
         ServerEventType.PLAY_CUE,
         ServerEventType.THINKING_STATUS,
     ]
+    assert emitted[2]["type"] == ServerEventType.THINKING_STATUS
+    assert emitted[2]["type"] == "thinking.status"
     assert emitted[2]["payload"]["summary"] == "Processing request..."
+
+
+@pytest.mark.asyncio
+async def test_serializer_gates_idle_and_silent_audio_and_handles_text_input(
+    app_config: AppConfig,
+) -> None:
+    emitted: list[dict[str, Any]] = []
+
+    async def collect(events: list[Any]) -> None:
+        for e in events:
+            emitted.append(e.model_dump(mode="json"))
+
+    session = VoiceSessionManager(app_config)
+    serializer = VoiceAppFrameSerializer(session=session, on_events=collect)
+    pcm = b"\x03\x00" * (FRAME_BYTES // 2)
+
+    # PCM dropped when IDLE (prevents background audio reaching STT)
+    assert await serializer.deserialize(pcm) is None
+
+    # PCM forwarded once LISTENING
+    session.state = SessionState.LISTENING
+    assert await serializer.deserialize(pcm) is not None
+
+    # Switch to SILENT mode: drops both uplink PCM and downlink TTS audio
+    await serializer.deserialize('{"type":"mode.set","payload":{"mode":"silent"}}')
+    assert session.mode == OperatingMode.SILENT
+    assert await serializer.deserialize(pcm) is None
+    assert (
+        await serializer.serialize(
+            OutputAudioRawFrame(audio=pcm, sample_rate=SAMPLE_RATE, num_channels=1)
+        )
+        is None
+    )
+
+    # text.input emits user transcript.final and injects LLMMessagesAppendFrame
+    emitted.clear()
+    frame = await serializer.deserialize('{"type":"text.input","payload":{"text":"Ping agent"}}')
+    assert isinstance(frame, LLMMessagesAppendFrame)
+    assert frame.run_llm is True
+    assert any(
+        e["type"] == "transcript.final" and e["payload"] == {"role": "user", "text": "Ping agent"}
+        for e in emitted
+    )
+
+
+@pytest.mark.asyncio
+async def test_session_bridge_emits_transcripts_and_silent_completion(
+    app_config: AppConfig,
+) -> None:
+    session = VoiceSessionManager(app_config)
+    session.mode = OperatingMode.SILENT
+    session.state = SessionState.THINKING
+
+    emitted: list[dict[str, Any]] = []
+    bridge = SessionBridgeProcessor(session=session)
+
+    async def capture_push(
+        frame: Frame, direction: FrameDirection = FrameDirection.DOWNSTREAM
+    ) -> None:
+        if isinstance(frame, OutputTransportMessageUrgentFrame) and isinstance(
+            frame.message, dict
+        ):
+            emitted.append(frame.message)
+
+    bridge.push_frame = capture_push  # type: ignore[method-assign]
+
+    await bridge.process_frame(
+        InterimTranscriptionFrame(text="hel", user_id="u1", timestamp="0"),
+        FrameDirection.DOWNSTREAM,
+    )
+    await bridge.process_frame(
+        TranscriptionFrame(text="hello", user_id="u1", timestamp="1"),
+        FrameDirection.DOWNSTREAM,
+    )
+    await bridge.process_frame(LLMTextFrame(text="Hi "), FrameDirection.DOWNSTREAM)
+    await bridge.process_frame(LLMTextFrame(text="Neftali"), FrameDirection.DOWNSTREAM)
+    await bridge.process_frame(BotStartedSpeakingFrame(), FrameDirection.DOWNSTREAM)
+    await bridge.process_frame(BotStoppedSpeakingFrame(), FrameDirection.DOWNSTREAM)
+    await bridge.process_frame(LLMFullResponseEndFrame(), FrameDirection.DOWNSTREAM)
+
+    assert session.state == SessionState.IDLE
+    types = [e["type"] for e in emitted]
+    assert "cue.play" not in types
+    assert "transcript.partial" in types
+    assert {"type": "transcript.final", "id": None, "payload": {"role": "user", "text": "hello"}} in emitted
+    assert {"type": "transcript.final", "id": None, "payload": {"role": "assistant", "text": "Hi Neftali"}} in emitted
+    assert emitted[-1]["type"] == "state.changed"
+    assert emitted[-1]["payload"]["state"] == "idle"
+
+
+def test_build_task_isolates_context_and_avoids_duplicate_idle_hydration(
+    app_config: AppConfig,
+) -> None:
+    memory_store = MagicMock()
+    memory_store.recall.return_value = []
+    memory_store.get_recent_turns.return_value = []
+
+    factory = VoicePipelineFactory(
+        config=app_config,
+        stt_factory=lambda _cfg: PassthroughProcessor(),
+        llm_factory=lambda _cfg: PassthroughProcessor(),
+        tts_factory=lambda _cfg, _voice: PassthroughProcessor(),
+        memory_store=memory_store,
+    )
+    mock_ws = MagicMock()
+    s1 = VoiceSessionManager(app_config)
+    s2 = VoiceSessionManager(app_config)
+
+    # IDLE connections wait until SESSION_START/WAKE_TRIGGERED before querying memory
+    factory.build_task(mock_ws, s1)
+    ctx1 = factory.active_context
+    factory.build_task(mock_ws, s2)
+    ctx2 = factory.active_context
+
+    assert ctx1 is not ctx2
+    assert memory_store.recall.call_count == 0

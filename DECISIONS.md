@@ -202,3 +202,16 @@ _Record every non-trivial choice, why it was made, and how to reverse it later._
 - **Choice:** Add `com.squareup.okhttp3:okhttp:4.12.0`, `com.squareup.okhttp3:mockwebserver:4.12.0` (`testImplementation`), and `org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3`; remove unused `VoiceNetworkClient.kt`; preserve `shared/protocol.md`'s exact wire `"type"` strings (`state.changed`, `audio.stop`, `session.stop`, `barge_in`, etc.); and allow any non-empty 16-bit aligned PCM chunk (`size % 2 == 0`, 1,024 bytes default) in `sendAudio`.
 - **Why:** Prevents protocol drift between Android and Phase 2 Python backend, keeps OkHttp types encapsulated inside `com.voice.shell.network`, and enables deterministic JVM WebSocket tests via `MockWebServer`.
 - **Reversible:** Yes — encapsulated behind `VoiceTransport`.
+
+---
+
+## DEC-017: Phase 1–2 Voice Bridge Architecture & Canonical Wire Alignment (`feat/phase1-2-voice-bridge`)
+- **Date:** 2026-12-16
+- **Status:** Accepted
+- **Choice:**
+  - **Canonical Wire Events:** Standardize `python-server/` outputs on `shared/protocol.md`'s dotted lowercase event names (`state.changed`, `audio.stop`, `cue.play`, `thinking.status`, `voice.changed`, `mode.changed`, `session.ready`, `transcript.partial`, `transcript.final`, `error`, `pong`) while keeping incoming legacy uppercase aliases (`WAKE_TRIGGERED`, `SESSION_START`, `SET_MODE`, `SET_VOICE`, `END_OF_UTTERANCE`, `BARGE_IN`, `SESSION_END`).
+  - **Endpoint & `VOICEAPP_TOKEN` Handling:** Make the WebSocket URL and Bearer token editable and persisted locally in Android `SharedPreferences` (empty defaults in Git) with optional untracked `local.properties` → `BuildConfig` prefill; attach `Authorization: Bearer <token>` and use a `60s` connect timeout in `OkHttpVoiceTransport` for Modal cold starts.
+  - **Mode & Wake Behavior:** Set `loopbackOnWake = false` once `VoiceTransport` is wired (keeping 3s local loopback strictly via its manual diagnostic button/toggle), and keep `SILENT` mode connected as text-in / transcript-out (`text.input`) with TTS audio suppressed.
+  - **Host Test Split:** Keep `python-server/.venv` uninstalled on the low-RAM Chromebook; verify Android tests here via `./gradlew testDebugUnitTest --no-daemon`, and run `pytest` + `modal deploy modal_app.py` on Windows before live phone testing.
+- **Why:** Unifies Android and Python event handling without drifting `shared/protocol.md`, prevents Modal auth/cold-start failures, eliminates TTS audio leaks in Silent Mode, and respects Chromebook RAM/disk constraints.
+- **Reversible:** Yes — wire names remain isolated in `ProtocolJsonCodec` / `voice/protocol.py`, and loopback fallback stays selectable via `loopbackOnWake`.

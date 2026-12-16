@@ -26,6 +26,7 @@ class OperatingMode(StrEnum):
 
     COMMAND = "command"
     CONVERSATION = "conversation"
+    SILENT = "silent"
 
 
 class SessionState(StrEnum):
@@ -39,37 +40,53 @@ class SessionState(StrEnum):
 
 
 class ClientEventType(StrEnum):
-    """JSON control events sent from client to server."""
+    """Canonical dotted JSON control events sent from client to server (with legacy aliases)."""
 
-    WAKE_TRIGGERED = "WAKE_TRIGGERED"
-    SESSION_START = "SESSION_START"
-    SET_VOICE = "SET_VOICE"
-    SET_MODE = "SET_MODE"
-    END_OF_UTTERANCE = "END_OF_UTTERANCE"
-    BARGE_IN = "BARGE_IN"
-    SESSION_END = "SESSION_END"
+    SESSION_START = "session.start"
+    WAKE_TRIGGERED = "session.start"  # legacy alias
+    SESSION_STOP = "session.stop"
+    SESSION_END = "session.stop"  # legacy alias
+    MODE_SET = "mode.set"
+    SET_MODE = "mode.set"  # legacy alias
+    VOICE_SET = "voice.set"
+    SET_VOICE = "voice.set"  # legacy alias
+    END_OF_UTTERANCE = "end_of_utterance"
+    BARGE_IN = "barge_in"
+    TEXT_INPUT = "text.input"
+    CONFIRM_RESPONSE = "confirm.response"
+    RPC_RESULT = "rpc.result"
     PING = "ping"
 
 
 class ServerEventType(StrEnum):
-    """JSON control events sent from server to client."""
+    """Canonical dotted JSON control events sent from server to client (with legacy aliases)."""
 
-    STATE_CHANGED = "STATE_CHANGED"
-    PLAY_CUE = "PLAY_CUE"
-    THINKING_STATUS = "THINKING_STATUS"
-    CLEAR_AUDIO = "CLEAR_AUDIO"
-    VOICE_CHANGED = "VOICE_CHANGED"
-    MODE_CHANGED = "MODE_CHANGED"
-    ERROR = "ERROR"
+    SESSION_READY = "session.ready"
+    STATE_CHANGED = "state.changed"
+    AUDIO_STOP = "audio.stop"
+    CLEAR_AUDIO = "audio.stop"  # legacy alias
+    PLAY_CUE = "cue.play"
+    CUE_PLAY = "cue.play"
+    THINKING_STATUS = "thinking.status"
+    VOICE_CHANGED = "voice.changed"
+    MODE_CHANGED = "mode.changed"
+    TRANSCRIPT_PARTIAL = "transcript.partial"
+    TRANSCRIPT_FINAL = "transcript.final"
+    CONFIRM_REQUEST = "confirm.request"
+    RPC_REQUEST = "rpc.request"
+    ERROR = "error"
     PONG = "pong"
 
 
 _CLIENT_EVENT_ALIASES: dict[str, ClientEventType] = {
-    "session.start": ClientEventType.SESSION_START,
-    "session.stop": ClientEventType.SESSION_END,
-    "mode.set": ClientEventType.SET_MODE,
-    "barge_in": ClientEventType.BARGE_IN,
-    "ping": ClientEventType.PING,
+    "WAKE_TRIGGERED": ClientEventType.SESSION_START,
+    "SESSION_START": ClientEventType.SESSION_START,
+    "SESSION_END": ClientEventType.SESSION_STOP,
+    "SET_MODE": ClientEventType.MODE_SET,
+    "SET_VOICE": ClientEventType.VOICE_SET,
+    "END_OF_UTTERANCE": ClientEventType.END_OF_UTTERANCE,
+    "BARGE_IN": ClientEventType.BARGE_IN,
+    "PING": ClientEventType.PING,
 }
 
 
@@ -102,4 +119,3 @@ def validate_pcm_frame(frame: bytes) -> None:
         raise ValueError(
             f"Expected {FRAME_BYTES}-byte PCM frame (32 ms @ 16 kHz mono), got {len(frame)} bytes"
         )
-

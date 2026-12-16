@@ -32,11 +32,14 @@ def test_ws_voice_valid_events_and_pcm_frames() -> None:
         ws.send_json({"type": "SESSION_START", "id": "req-1", "payload": {"mode": "command"}})
         state_evt = ws.receive_json()
         cue_evt = ws.receive_json()
+        ready_evt = ws.receive_json()
 
-        assert state_evt["type"] == ServerEventType.STATE_CHANGED
+        assert state_evt["type"] == "state.changed"
         assert state_evt["payload"]["state"] == SessionState.LISTENING
-        assert cue_evt["type"] == ServerEventType.PLAY_CUE
+        assert cue_evt["type"] == "cue.play"
         assert cue_evt["payload"]["cue"] == AudioCue.LISTENING
+        assert ready_evt["type"] == "session.ready"
+        assert ready_evt["payload"]["active_mode"] == "command"
 
         # Valid 1,024-byte PCM frame succeeds without error
         ws.send_bytes(b"\x01\x00" * (FRAME_BYTES // 2))
@@ -66,8 +69,9 @@ def test_ws_voice_malformed_json_and_bad_pcm_frames() -> None:
 
         # Start session then send empty & oversized binary frames
         ws.send_json({"type": "WAKE_TRIGGERED"})
-        _ = ws.receive_json()  # STATE_CHANGED
-        _ = ws.receive_json()  # PLAY_CUE
+        _ = ws.receive_json()  # state.changed
+        _ = ws.receive_json()  # cue.play
+        _ = ws.receive_json()  # session.ready
 
         ws.send_bytes(b"")
         err = ws.receive_json()
@@ -86,12 +90,13 @@ def test_ws_voice_barge_in_emits_clear_audio() -> None:
 
     with client.websocket_connect("/ws/voice") as ws:
         ws.send_json({"type": "SESSION_START"})
-        _ = ws.receive_json()  # STATE_CHANGED -> LISTENING
-        _ = ws.receive_json()  # PLAY_CUE
+        _ = ws.receive_json()  # state.changed -> LISTENING
+        _ = ws.receive_json()  # cue.play
+        _ = ws.receive_json()  # session.ready
 
         ws.send_json({"type": "END_OF_UTTERANCE"})
-        _ = ws.receive_json()  # STATE_CHANGED -> THINKING
-        _ = ws.receive_json()  # PLAY_CUE
+        _ = ws.receive_json()  # state.changed -> THINKING
+        _ = ws.receive_json()  # cue.play
 
         # Simulate server TTS playback transition for Task 1 skeleton
         app.state.active_session.start_speaking()
@@ -101,7 +106,8 @@ def test_ws_voice_barge_in_emits_clear_audio() -> None:
         state_evt = ws.receive_json()
         cue_evt = ws.receive_json()
 
-        assert clear_evt["type"] == ServerEventType.CLEAR_AUDIO
+        assert clear_evt["type"] == "audio.stop"
+        assert clear_evt["payload"]["reason"] == "barge_in"
         assert state_evt["type"] == ServerEventType.STATE_CHANGED
         assert state_evt["payload"]["state"] == SessionState.LISTENING
         assert cue_evt["type"] == ServerEventType.PLAY_CUE
@@ -163,17 +169,46 @@ def test_ws_voice_full_duplex_pcm_accepted_in_idle_and_thinking() -> None:
         ws.send_json({"type": "session.start", "payload": {"mode": "live"}})
         state_evt = ws.receive_json()
         cue_evt = ws.receive_json()
-        assert state_evt["type"] == ServerEventType.STATE_CHANGED
+        ready_evt = ws.receive_json()
+        assert state_evt["type"] == "state.changed"
         assert state_evt["payload"]["state"] == SessionState.LISTENING
+        assert cue_evt["type"] == "cue.play"
         assert cue_evt["payload"]["cue"] == AudioCue.LISTENING
+        assert ready_evt["type"] == "session.ready"
+        assert ready_evt["payload"]["active_mode"] == "conversation"
 
-        ws.send_json({"type": "END_OF_UTTERANCE"})
-        _ = ws.receive_json()  # THINKING
-        _ = ws.receive_json()  # PLAY_CUE
+        ws.send_json({"type": "end_of_utterance"})
+        _ = ws.receive_json()  # state.changed -> thinking
+        _ = ws.receive_json()  # cue.play
         ws.send_bytes(pcm)  # Valid PCM in THINKING accepted without error
+
+        # Out-of-window barge_in does not error or increment error counters
+        ws.send_json({"type": "barge_in", "payload": {"source": "ui"}})
 
         ws.send_json({"type": "ping", "id": "p-1"})
         pong_evt = ws.receive_json()
         assert pong_evt["type"] == ServerEventType.PONG
         assert pong_evt["id"] == "p-1"
+
+
+def test_ws_voice_silent_mode_text_input() -> None:
+    app = create_app(load_config(CONFIG_PATH))
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/voice") as ws:
+        ws.send_json({"type": "session.start", "payload": {"mode": "silent"}})
+        state_evt = ws.receive_json()
+        ready_evt = ws.receive_json()
+        assert state_evt["type"] == "state.changed"
+        assert state_evt["payload"]["state"] == SessionState.IDLE
+        assert ready_evt["type"] == "session.ready"
+        assert ready_evt["payload"]["active_mode"] == "silent"
+
+        ws.send_json({"type": "text.input", "payload": {"text": "Hello in silent mode"}})
+        transcript_evt = ws.receive_json()
+        thinking_evt = ws.receive_json()
+        assert transcript_evt["type"] == "transcript.final"
+        assert transcript_evt["payload"] == {"role": "user", "text": "Hello in silent mode"}
+        assert thinking_evt["type"] == "state.changed"
+        assert thinking_evt["payload"]["state"] == SessionState.THINKING
 

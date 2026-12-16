@@ -2,9 +2,16 @@ package com.voice.shell.service
 
 import com.voice.shell.audio.AudioInputPreference
 import com.voice.shell.audio.AudioInputRoute
+import com.voice.shell.network.ConnectionState
 import com.voice.shell.wake.ShellMode
 import com.voice.shell.wake.VoicePhase
 import kotlinx.coroutines.flow.StateFlow
+
+data class TranscriptEntry(
+    val role: String,
+    val text: String,
+    val isFinal: Boolean,
+)
 
 data class ShellState(
     val isServiceRunning: Boolean = false,
@@ -18,11 +25,16 @@ data class ShellState(
     val loopbackOnWake: Boolean = true,
     val vadLevel: Float = 0f,
     val lastError: String? = null,
+    val connectionState: ConnectionState = ConnectionState.DISCONNECTED,
+    val serverUrl: String = "",
+    val voiceId: String = "assistant",
+    val thinkingSummary: String? = null,
+    val transcripts: List<TranscriptEntry> = emptyList(),
 )
 
 /**
  * Public facade exposed by [VoiceForegroundService] (via Binder) to UI and accessibility layers.
- * Owns lifecycle coordination across audio capture, audio feedback, wake detection, and mode state.
+ * Owns lifecycle coordination across audio capture, audio feedback, wake detection, mode state, and transport.
  */
 interface VoiceServiceController {
     val state: StateFlow<ShellState>
@@ -36,5 +48,9 @@ interface VoiceServiceController {
     fun triggerManualWake()
     suspend fun runEchoLoopback(durationMs: Long = 3_000L): Result<Unit>
     fun triggerBargeIn()
+    fun connectServer(serverUrl: String, authToken: String? = null)
+    fun disconnectServer()
+    fun setVoice(voiceId: String)
+    fun sendTextInput(text: String): Boolean
     fun release()
 }

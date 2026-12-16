@@ -9,10 +9,14 @@
   - **Branch Todo:** [`todos/feat-phase1-network-transport.md`](todos/feat-phase1-network-transport.md) *(Completed on branch — ready for review/merge before wiring into service or Phase 2)*
 
 ## Phase 2: Python Voice Brain (`python-server/`)
-- [ ] **Branch `feat/phase2-voice-brain`** *(create `todos/feat-phase2-voice-brain.md` when starting)*
-  - Set up Python `venv` and FastAPI `/ws/voice` endpoint
-  - Integrate Pipecat VAD/barge-in, STT & TTS adapters
-  - Implement `agent/` (Central Planner LLM router, 3-tier memory & safety gates)
+- [x] **Branch `feat/phase2-voice-pipeline`** *(Merged to `master`; detailed tracker in [`python-server/todo.md`](python-server/todo.md))*
+  - FastAPI `/ws/voice` + `VOICEAPP_TOKEN` auth + Modal `wss://` serverless deployment (`modal_app.py`)
+  - Pipecat pipeline (`RNNoise`, Silero VAD, Deepgram Nova-3 STT, Gemini 3 Flash, Deepgram Aura-2 TTS) + Neon `pgvector` memory
+
+## Phase 1–2 Bridge: End-to-End Phone ↔ Modal Voice Integration
+- [/] **Branch `feat/phase1-2-voice-bridge`**
+  - **Branch Todo:** [`todos/feat-phase1-2-voice-bridge.md`](todos/feat-phase1-2-voice-bridge.md)
+  - Harmonize `shared/protocol.md` events & harden backend; wire `VoiceTransport` into `VoiceForegroundService` & `MainActivity`; verify live phone ↔ Modal voice loop
 
 ## Phase 3: Tools & Accessibility
 - [ ] **Branch `feat/phase3-tools-accessibility`** *(create `todos/feat-phase3-tools-accessibility.md` when starting)*

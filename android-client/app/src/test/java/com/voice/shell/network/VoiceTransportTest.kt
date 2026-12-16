@@ -90,6 +90,23 @@ class VoiceTransportTest {
         assertEquals("rpc.result", rpcObj["type"]!!.jsonPrimitive.content)
         assertEquals("Keep", rpcObj["payload"]!!.jsonObject["result"]!!.jsonObject["opened"]!!.jsonPrimitive.content)
 
+        val defaultStartObj = Json.parseToJsonElement(
+            ProtocolJsonCodec.encodeClientEvent(ClientEvent.SessionStart(mode = "command")),
+        ).jsonObject
+        assertEquals("assistant", defaultStartObj["payload"]!!.jsonObject["voice_id"]!!.jsonPrimitive.content)
+
+        val voiceSetObj = Json.parseToJsonElement(
+            ProtocolJsonCodec.encodeClientEvent(ClientEvent.VoiceSet(voiceId = "coach")),
+        ).jsonObject
+        assertEquals("voice.set", voiceSetObj["type"]!!.jsonPrimitive.content)
+        assertEquals("coach", voiceSetObj["payload"]!!.jsonObject["voice_id"]!!.jsonPrimitive.content)
+
+        val endUttObj = Json.parseToJsonElement(
+            ProtocolJsonCodec.encodeClientEvent(ClientEvent.EndOfUtterance(id = "eou-1")),
+        ).jsonObject
+        assertEquals("end_of_utterance", endUttObj["type"]!!.jsonPrimitive.content)
+        assertEquals("eou-1", endUttObj["id"]!!.jsonPrimitive.content)
+
         val pingObj = Json.parseToJsonElement(
             ProtocolJsonCodec.encodeClientEvent(ClientEvent.Ping(id = "p-1")),
         ).jsonObject
@@ -142,6 +159,26 @@ class VoiceTransportTest {
         assertEquals(
             ServerMessage.Pong(id = "p-1"),
             ProtocolJsonCodec.decodeServerMessage("""{"type":"pong","id":"p-1","payload":{}}"""),
+        )
+        assertEquals(
+            ServerMessage.CuePlay(cue = "listening", id = "c-2"),
+            ProtocolJsonCodec.decodeServerMessage("""{"type":"cue.play","id":"c-2","payload":{"cue":"listening"}}"""),
+        )
+        assertEquals(
+            ServerMessage.ThinkingStatus(summary = "Recalled 2 memories", id = "t-1"),
+            ProtocolJsonCodec.decodeServerMessage("""{"type":"thinking.status","id":"t-1","payload":{"summary":"Recalled 2 memories"}}"""),
+        )
+        assertEquals(
+            ServerMessage.VoiceChanged(voiceId = "coach", name = "Orion"),
+            ProtocolJsonCodec.decodeServerMessage("""{"type":"voice.changed","payload":{"voice_id":"coach","name":"Orion"}}"""),
+        )
+        assertEquals(
+            ServerMessage.ModeChanged(mode = "silent"),
+            ProtocolJsonCodec.decodeServerMessage("""{"type":"mode.changed","payload":{"mode":"silent"}}"""),
+        )
+        assertEquals(
+            ServerMessage.AudioStop("cancel"),
+            ProtocolJsonCodec.decodeServerMessage("""{"type":"audio.stop","payload":{}}"""),
         )
 
         val unknown = ProtocolJsonCodec.decodeServerMessage("""{"type":"metrics.debug","payload":{"rtt_ms":42}}""")
@@ -357,6 +394,52 @@ class VoiceTransportTest {
             transport.release()
             transport.connect(server.url("/ws/voice").toString())
             assertEquals(ConnectionState.DISCONNECTED, transport.connectionState.value)
+        } finally {
+            transport.release()
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun connectAttachesBearerAuthHeaderAcrossReconnects() = runBlocking {
+        val server = MockWebServer()
+        val authHeaders = mutableListOf<String?>()
+        val firstClosed = CountDownLatch(1)
+        val secondOpened = CountDownLatch(1)
+
+        server.enqueue(
+            MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+                override fun onOpen(webSocket: WebSocket, response: Response) {
+                    authHeaders += response.request.header("Authorization")
+                    webSocket.close(1011, "cold start")
+                    firstClosed.countDown()
+                }
+
+                override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                    webSocket.close(1000, null)
+                }
+            }),
+        )
+        server.enqueue(
+            MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+                override fun onOpen(webSocket: WebSocket, response: Response) {
+                    authHeaders += response.request.header("Authorization")
+                    secondOpened.countDown()
+                }
+
+                override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                    webSocket.close(1000, null)
+                }
+            }),
+        )
+        server.start()
+
+        val transport = OkHttpVoiceTransport(backoffBaseMs = 20L, backoffMaxMs = 100L)
+        try {
+            transport.connect(server.url("/ws/voice").toString(), authToken = "  modal-secret-123  ")
+            assertTrue(firstClosed.await(3, TimeUnit.SECONDS))
+            assertTrue(secondOpened.await(4, TimeUnit.SECONDS))
+            assertEquals(listOf("Bearer modal-secret-123", "Bearer modal-secret-123"), authHeaders)
         } finally {
             transport.release()
             server.shutdown()
