@@ -1,17 +1,17 @@
+import json
 import logging
 import os
-import sqlite3
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from typing import Any, Protocol
-from uuid import uuid4
 
 from config.loader import MemoryConfig
 
 logger = logging.getLogger(__name__)
 
-_DEFAULT_SERVER_ROOT = Path(__file__).resolve().parent.parent
+ConnectFn = Callable[[str], Any]
+EmbedFn = Callable[[str], list[float] | None]
 
 
 @dataclass(frozen=True)
@@ -45,237 +45,334 @@ class MemoryStore(Protocol):
     ) -> None: ...
 
 
-class HybridMemoryStore:
-    """Local SQLite session/turn storage paired with Pinecone integrated inference."""
+class NeonMemoryStore:
+    """Neon PostgreSQL + pgvector memory store for turns, sessions, and semantic recall."""
 
     def __init__(
         self,
         config: MemoryConfig,
-        sqlite_path: Path | None = None,
-        pinecone_index: Any | None = None,
+        database_url: str | None = None,
+        connect_fn: ConnectFn | None = None,
+        embed_fn: EmbedFn | None = None,
     ) -> None:
         self.config = config
-        raw_path = sqlite_path or Path(config.sqlite_path)
-        self.sqlite_path = (
-            raw_path if raw_path.is_absolute() else _DEFAULT_SERVER_ROOT / raw_path
-        )
-        self.sqlite_path.parent.mkdir(parents=True, exist_ok=True)
-        self._pinecone_index = pinecone_index
-        self._init_schema()
+        self._database_url = database_url
+        self._connect_fn = connect_fn or self._default_connect
+        self._embed_fn = embed_fn or self._default_embed
+        self._schema_initialized = False
 
-    def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.sqlite_path)
-        conn.row_factory = sqlite3.Row
-        return conn
+        if self._resolve_database_url():
+            self._ensure_schema()
 
-    def _init_schema(self) -> None:
-        with self._connect() as conn:
-            conn.executescript(
+    def _resolve_database_url(self) -> str:
+        return self._database_url or os.getenv(self.config.database_url_env, "")
+
+    @staticmethod
+    def _default_connect(url: str) -> Any:
+        import psycopg
+
+        return psycopg.connect(url)
+
+    def _get_connection(self) -> Any | None:
+        url = self._resolve_database_url()
+        if not url:
+            return None
+        try:
+            conn = self._connect_fn(url)
+            if not self._schema_initialized:
+                self._init_schema(conn)
+            return conn
+        except Exception as exc:
+            logger.warning("Neon connection failed (%s); running offline.", exc)
+            return None
+
+    def _ensure_schema(self) -> None:
+        url = self._resolve_database_url()
+        if not url:
+            return
+        try:
+            with self._connect_fn(url) as conn:
+                self._init_schema(conn)
+        except Exception as exc:
+            logger.warning("Neon schema initialization failed (%s); running offline.", exc)
+
+    def _init_schema(self, conn: Any) -> None:
+        dims = self.config.embedding_dimensions
+        with conn.cursor() as cur:
+            cur.execute("CREATE EXTENSION IF NOT EXISTS vector")
+            cur.execute(
                 """
                 CREATE TABLE IF NOT EXISTS sessions (
                     id TEXT PRIMARY KEY,
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL,
+                    created_at TIMESTAMPTZ NOT NULL,
+                    updated_at TIMESTAMPTZ NOT NULL,
                     summary TEXT
-                );
-                CREATE TABLE IF NOT EXISTS turns (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    session_id TEXT NOT NULL,
-                    role TEXT NOT NULL,
-                    text TEXT NOT NULL,
-                    truncated INTEGER NOT NULL DEFAULT 0,
-                    created_at TEXT NOT NULL,
-                    FOREIGN KEY (session_id) REFERENCES sessions(id)
-                );
-                CREATE INDEX IF NOT EXISTS idx_turns_session_id
-                    ON turns (session_id, id);
+                )
                 """
             )
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS turns (
+                    id BIGSERIAL PRIMARY KEY,
+                    session_id TEXT NOT NULL REFERENCES sessions(id),
+                    role TEXT NOT NULL,
+                    text TEXT NOT NULL,
+                    truncated BOOLEAN NOT NULL DEFAULT FALSE,
+                    created_at TIMESTAMPTZ NOT NULL
+                )
+                """
+            )
+            cur.execute(
+                f"""
+                CREATE TABLE IF NOT EXISTS memories (
+                    id BIGSERIAL PRIMARY KEY,
+                    session_id TEXT,
+                    text TEXT NOT NULL,
+                    metadata JSONB NOT NULL DEFAULT '{{}}'::jsonb,
+                    embedding vector({dims}),
+                    created_at TIMESTAMPTZ NOT NULL
+                )
+                """
+            )
+        conn.commit()
+        self._schema_initialized = True
 
-    def _get_index(self) -> Any | None:
-        if self._pinecone_index is not None:
-            return self._pinecone_index
-        api_key = os.getenv(self.config.api_key_env, "")
-        if not api_key:
+    def _default_embed(self, text: str) -> list[float] | None:
+        api_key = os.getenv(self.config.embedding_api_key_env, "")
+        if not api_key or not text.strip():
             return None
         try:
-            from pinecone import Pinecone
+            from openai import OpenAI
 
-            pc = Pinecone(api_key=api_key)
-            self._pinecone_index = pc.Index(self.config.index_name)
-            return self._pinecone_index
+            client = OpenAI(api_key=api_key, base_url=self.config.embedding_base_url)
+            resp = client.embeddings.create(
+                model=self.config.embedding_model,
+                input=text,
+            )
+            return list(resp.data[0].embedding)
         except Exception as exc:
-            logger.warning("Pinecone initialization failed (%s); running offline.", exc)
+            logger.warning("Embedding generation failed (%s); skipping vector write/search.", exc)
             return None
 
     def append_turn(
         self, session_id: str, role: str, text: str, truncated: bool = False
     ) -> None:
-        """Persist one user or assistant turn to SQLite and touch session updated_at."""
-        now = datetime.now(timezone.utc).isoformat()
-        with self._connect() as conn:
-            conn.execute(
-                """
-                INSERT INTO sessions (id, created_at, updated_at, summary)
-                VALUES (?, ?, ?, NULL)
-                ON CONFLICT(id) DO UPDATE SET updated_at = excluded.updated_at
-                """,
-                (session_id, now, now),
-            )
-            conn.execute(
-                """
-                INSERT INTO turns (session_id, role, text, truncated, created_at)
-                VALUES (?, ?, ?, ?, ?)
-                """,
-                (session_id, role, text, int(truncated), now),
-            )
+        """Persist one user or assistant turn to Neon turns and touch session updated_at."""
+        conn = self._get_connection()
+        if conn is None:
+            return
+        now = datetime.now(timezone.utc)
+        try:
+            with conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        INSERT INTO sessions (id, created_at, updated_at, summary)
+                        VALUES (%s, %s, %s, NULL)
+                        ON CONFLICT (id) DO UPDATE SET updated_at = EXCLUDED.updated_at
+                        """,
+                        (session_id, now, now),
+                    )
+                    cur.execute(
+                        """
+                        INSERT INTO turns (session_id, role, text, truncated, created_at)
+                        VALUES (%s, %s, %s, %s, %s)
+                        """,
+                        (session_id, role, text, truncated, now),
+                    )
+                conn.commit()
+        except Exception as exc:
+            logger.warning("Neon append_turn failed (%s).", exc)
 
     def get_recent_turns(
         self, session_id: str, limit: int = 10, max_age_minutes: int | None = 15
     ) -> list[dict[str, str]]:
-        """Reload recent turns for session_id if within max_age_minutes."""
-        with self._connect() as conn:
-            session_row = conn.execute(
-                "SELECT updated_at FROM sessions WHERE id = ?",
-                (session_id,),
-            ).fetchone()
-            if session_row is None:
-                return []
+        """Reload recent turns for session_id if updated within max_age_minutes."""
+        conn = self._get_connection()
+        if conn is None:
+            return []
+        try:
+            with conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "SELECT updated_at FROM sessions WHERE id = %s",
+                        (session_id,),
+                    )
+                    row = cur.fetchone()
+                    if row is None:
+                        return []
 
-            if max_age_minutes is not None:
-                updated_at = datetime.fromisoformat(session_row["updated_at"])
-                cutoff = datetime.now(timezone.utc) - timedelta(minutes=max_age_minutes)
-                if updated_at < cutoff:
-                    return []
+                    if max_age_minutes is not None:
+                        updated_at = _coerce_utc(row[0])
+                        cutoff = datetime.now(timezone.utc) - timedelta(
+                            minutes=max_age_minutes
+                        )
+                        if updated_at < cutoff:
+                            return []
 
-            rows = conn.execute(
-                """
-                SELECT role, text FROM (
-                    SELECT id, role, text FROM turns
-                    WHERE session_id = ?
-                    ORDER BY id DESC
-                    LIMIT ?
-                ) ORDER BY id ASC
-                """,
-                (session_id, limit),
-            ).fetchall()
-        return [{"role": str(r["role"]), "content": str(r["text"])} for r in rows]
+                    cur.execute(
+                        """
+                        SELECT role, text FROM (
+                            SELECT id, role, text FROM turns
+                            WHERE session_id = %s
+                            ORDER BY id DESC
+                            LIMIT %s
+                        ) AS recent
+                        ORDER BY id ASC
+                        """,
+                        (session_id, limit),
+                    )
+                    rows = cur.fetchall()
+            return [{"role": str(r[0]), "content": str(r[1])} for r in rows]
+        except Exception as exc:
+            logger.warning("Neon get_recent_turns failed (%s).", exc)
+            return []
 
     def recall(self, query: str, top_k: int = 5) -> list[MemoryHit]:
-        """Search Pinecone integrated inference by raw query text."""
-        index = self._get_index()
-        if index is None or not query.strip():
+        """Semantic pgvector cosine similarity search over Neon memories."""
+        if not query.strip():
             return []
-
+        conn = self._get_connection()
+        if conn is None:
+            return []
+        vector = self._embed_fn(query)
+        if vector is None:
+            return []
+        vec_literal = _format_vector(vector)
         try:
-            response = index.search(
-                namespace=self.config.namespace,
-                inputs={"text": query},
-                top_k=top_k,
-            )
+            with conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        SELECT text,
+                               1.0 - (embedding <=> %s::vector) AS score,
+                               created_at
+                        FROM memories
+                        WHERE embedding IS NOT NULL
+                        ORDER BY embedding <=> %s::vector ASC
+                        LIMIT %s
+                        """,
+                        (vec_literal, vec_literal, top_k),
+                    )
+                    rows = cur.fetchall()
+            hits = [
+                MemoryHit(
+                    text=str(r[0]),
+                    score=float(r[1] or 0.0),
+                    timestamp=str(r[2]),
+                )
+                for r in rows
+                if str(r[0]).strip()
+            ]
+            hits.sort(key=lambda h: h.score, reverse=True)
+            return hits[:top_k]
         except Exception as exc:
-            logger.warning("Pinecone recall failed (%s); returning empty hits.", exc)
+            logger.warning("Neon recall failed (%s); returning empty hits.", exc)
             return []
-
-        hits = _extract_hits(response)
-        results: list[MemoryHit] = []
-        for hit in hits:
-            fields = _get_field(hit, "fields", {}) or {}
-            text = str(_get_field(fields, "text", "")).strip()
-            if not text:
-                continue
-            score = float(_get_field(hit, "_score", 0.0) or 0.0)
-            timestamp = str(_get_field(fields, "timestamp", ""))
-            results.append(MemoryHit(text=text, score=score, timestamp=timestamp))
-
-        results.sort(key=lambda h: h.score, reverse=True)
-        return results[:top_k]
 
     def save_fact(
         self, text: str, metadata: dict[str, str] | None = None
     ) -> None:
-        """Upsert a standalone text fact into Pinecone integrated inference."""
+        """Store an explicit text fact + embedding in Neon memories."""
         clean_text = text.strip()
         if not clean_text:
             return
-        index = self._get_index()
-        if index is None:
-            return
-
-        record: dict[str, Any] = {
-            "_id": f"fact-{uuid4()}",
-            "text": clean_text,
-            "timestamp": datetime.now(timezone.utc).isoformat(),
-            "kind": "fact",
-        }
-        if metadata:
-            record.update(metadata)
-
-        try:
-            index.upsert_records(namespace=self.config.namespace, records=[record])
-        except Exception as exc:
-            logger.warning("Pinecone save_fact failed (%s).", exc)
+        self._insert_memory(
+            session_id=None,
+            text=clean_text,
+            metadata={"kind": "fact", **(metadata or {})},
+        )
 
     def summarize_and_archive(
         self, session_id: str, summary_text: str | None = None
     ) -> None:
-        """Store session summary in SQLite and upsert to Pinecone integrated inference."""
-        now = datetime.now(timezone.utc).isoformat()
-        with self._connect() as conn:
-            turns = conn.execute(
-                "SELECT role, text FROM turns WHERE session_id = ? ORDER BY id ASC",
-                (session_id,),
-            ).fetchall()
+        """Update sessions.summary and write a semantic memory entry on session close."""
+        conn = self._get_connection()
+        if conn is None:
+            return
+        now = datetime.now(timezone.utc)
+        try:
+            with conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "SELECT role, text FROM turns WHERE session_id = %s ORDER BY id ASC",
+                        (session_id,),
+                    )
+                    turns = cur.fetchall()
 
-            if summary_text is not None:
-                final_summary = summary_text.strip()
-            else:
-                snippets = [
-                    f"{row['role']}: {row['text'].strip()}"
-                    for row in turns[-6:]
-                    if str(row["text"]).strip()
-                ]
-                if not snippets:
-                    return
-                final_summary = "Session summary: " + " | ".join(snippets)
+                    if summary_text is not None:
+                        final_summary = summary_text.strip()
+                    else:
+                        snippets = [
+                            f"{r[0]}: {str(r[1]).strip()}"
+                            for r in turns[-6:]
+                            if str(r[1]).strip()
+                        ]
+                        if not snippets:
+                            return
+                        final_summary = "Session summary: " + " | ".join(snippets)
 
-            conn.execute(
-                """
-                INSERT INTO sessions (id, created_at, updated_at, summary)
-                VALUES (?, ?, ?, ?)
-                ON CONFLICT(id) DO UPDATE SET
-                    updated_at = excluded.updated_at,
-                    summary = excluded.summary
-                """,
-                (session_id, now, now, final_summary),
-            )
-
-        index = self._get_index()
-        if index is None or not final_summary:
+                    cur.execute(
+                        """
+                        INSERT INTO sessions (id, created_at, updated_at, summary)
+                        VALUES (%s, %s, %s, %s)
+                        ON CONFLICT (id) DO UPDATE SET
+                            updated_at = EXCLUDED.updated_at,
+                            summary = EXCLUDED.summary
+                        """,
+                        (session_id, now, now, final_summary),
+                    )
+                conn.commit()
+        except Exception as exc:
+            logger.warning("Neon summarize_and_archive failed (%s).", exc)
             return
 
-        record = {
-            "_id": f"session-{session_id}",
-            "text": final_summary,
-            "timestamp": now,
-            "session_id": session_id,
-            "kind": "session_summary",
-        }
+        if final_summary:
+            self._insert_memory(
+                session_id=session_id,
+                text=final_summary,
+                metadata={"kind": "session_summary", "session_id": session_id},
+            )
+
+    def _insert_memory(
+        self,
+        session_id: str | None,
+        text: str,
+        metadata: dict[str, str],
+    ) -> None:
+        conn = self._get_connection()
+        if conn is None:
+            return
+        vector = self._embed_fn(text)
+        vec_literal = _format_vector(vector) if vector is not None else None
+        now = datetime.now(timezone.utc)
         try:
-            index.upsert_records(namespace=self.config.namespace, records=[record])
+            with conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        INSERT INTO memories (session_id, text, metadata, embedding, created_at)
+                        VALUES (%s, %s, %s::jsonb, %s::vector, %s)
+                        """,
+                        (
+                            session_id,
+                            text,
+                            json.dumps(metadata),
+                            vec_literal,
+                            now,
+                        ),
+                    )
+                conn.commit()
         except Exception as exc:
-            logger.warning("Pinecone archive failed (%s).", exc)
+            logger.warning("Neon _insert_memory failed (%s).", exc)
 
 
-def _get_field(obj: Any, key: str, default: Any = None) -> Any:
-    if isinstance(obj, dict):
-        return obj.get(key, default)
-    return getattr(obj, key, default)
+def _format_vector(vec: list[float]) -> str:
+    return "[" + ",".join(f"{v:.8f}" for v in vec) + "]"
 
 
-def _extract_hits(response: Any) -> list[Any]:
-    result = _get_field(response, "result")
-    if result is None:
-        return []
-    hits = _get_field(result, "hits", [])
-    return list(hits) if hits is not None else []
+def _coerce_utc(value: Any) -> datetime:
+    dt = datetime.fromisoformat(value) if isinstance(value, str) else value
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)

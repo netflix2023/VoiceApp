@@ -9,9 +9,11 @@ dependencies = [
     "pydantic>=2.9.0",
     "pyyaml>=6.0.2",
     "python-dotenv>=1.0.1",
-    "pipecat-ai[deepgram,cartesia,openai,silero,rnnoise]>=0.0.50",
+    "pipecat-ai[deepgram,openai,silero,rnnoise]>=0.0.50",
     "websockets>=13.0",
-    "pinecone>=5.0.0",
+    "psycopg[binary]>=3.2.0",
+    "pgvector>=0.3.6",
+    "openai>=1.50.0",
 ]
 
 [project.optional-dependencies]

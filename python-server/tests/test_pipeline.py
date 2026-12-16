@@ -19,6 +19,7 @@ from pipecat.frames.frames import (
 )
 from pipecat.pipeline.task import PipelineTask
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
+from pipecat.services.deepgram.tts import DeepgramTTSService
 from starlette.websockets import WebSocketDisconnect
 
 from config.loader import AppConfig, load_config
@@ -54,23 +55,23 @@ def app_config() -> AppConfig:
     return load_config(CONFIG_PATH)
 
 
-def test_models_yaml_has_sonic_3_6_and_approved_voices(app_config: AppConfig) -> None:
-    assert app_config.tts.model == "sonic-3.6"
-    assert app_config.get_voice("assistant").name == "Skylar"
-    assert (
-        app_config.get_voice("assistant").provider_voice_id
-        == "db6b0ed5-d5d3-463d-ae85-518a07d3c2b4"
-    )
-    assert app_config.get_voice("coach").name == "Daniel"
-    assert (
-        app_config.get_voice("coach").provider_voice_id
-        == "47c38ca4-5f35-497b-b1a3-415245fb35e1"
-    )
-    assert app_config.get_voice("concise_ops").name == "Archie"
-    assert (
-        app_config.get_voice("concise_ops").provider_voice_id
-        == "ef191366-f52f-447a-a398-ed8c0f2943a1"
-    )
+def test_models_yaml_has_deepgram_aura_2_and_approved_voices(
+    app_config: AppConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert app_config.tts.provider == "deepgram"
+    assert app_config.tts.model == "aura-2"
+    assert app_config.tts.encoding == "linear16"
+    assert app_config.tts.sample_rate == 16000
+    assert app_config.get_voice("assistant").name == "Thalia"
+    assert app_config.get_voice("assistant").provider_voice_id == "aura-2-thalia-en"
+    assert app_config.get_voice("coach").name == "Orion"
+    assert app_config.get_voice("coach").provider_voice_id == "aura-2-orion-en"
+    assert app_config.get_voice("concise_ops").name == "Apollo"
+    assert app_config.get_voice("concise_ops").provider_voice_id == "aura-2-apollo-en"
+
+    monkeypatch.setenv("DEEPGRAM_API_KEY", "test-dg-key")
+    tts = VoicePipelineFactory._default_tts_factory(app_config, "aura-2-thalia-en")
+    assert isinstance(tts, DeepgramTTSService)
 
 
 def test_build_task_with_mocked_processors(app_config: AppConfig) -> None:
@@ -109,7 +110,7 @@ async def test_switch_voice_pushes_tts_update_frame(app_config: AppConfig) -> No
     task.queue_frame.assert_awaited_once()
     pushed_frame = task.queue_frame.call_args.args[0]
     assert isinstance(pushed_frame, TTSUpdateSettingsFrame)
-    assert pushed_frame.settings["voice"] == "47c38ca4-5f35-497b-b1a3-415245fb35e1"
+    assert pushed_frame.settings["voice"] == "aura-2-orion-en"
 
     with pytest.raises(ValueError, match="Unknown voice profile"):
         await factory.switch_voice("does_not_exist")

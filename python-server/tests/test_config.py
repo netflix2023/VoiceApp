@@ -17,7 +17,11 @@ def test_load_default_models_config() -> None:
     assert cfg.stt.sample_rate == 16000
     assert cfg.stt.api_key_env == "DEEPGRAM_API_KEY"
 
-    assert cfg.tts.provider == "cartesia"
+    assert cfg.tts.provider == "deepgram"
+    assert cfg.tts.model == "aura-2"
+    assert cfg.tts.encoding == "linear16"
+    assert cfg.tts.sample_rate == 16000
+    assert cfg.tts.api_key_env == "DEEPGRAM_API_KEY"
     assert len(cfg.tts.voices) == 3
     assert cfg.tts.default_voice in cfg.tts.voices
 
@@ -25,9 +29,10 @@ def test_load_default_models_config() -> None:
     assert cfg.llm.api_key_env
     assert "sk-" not in cfg.llm.api_key_env
 
-    assert cfg.memory.index_name
-    assert cfg.memory.embed_model
-    assert cfg.memory.api_key_env == "PINECONE_API_KEY"
+    assert cfg.memory.provider == "neon"
+    assert cfg.memory.database_url_env == "DATABASE_URL"
+    assert cfg.memory.embedding_model
+    assert cfg.memory.embedding_dimensions == 1536
 
 
 def test_get_voice_profile_and_unknown_voice() -> None:
@@ -55,26 +60,28 @@ stt:
   api_key_env: DEEPGRAM_API_KEY
   sample_rate: 16000
 tts:
-  provider: cartesia
-  model: sonic-2
-  api_key_env: CARTESIA_API_KEY
+  provider: deepgram
+  model: aura-2
+  api_key_env: DEEPGRAM_API_KEY
+  encoding: linear16
+  sample_rate: 16000
   default_voice: missing_profile
   voices:
     assistant:
       id: assistant
-      name: Assistant
-      provider_voice_id: abc-123
+      name: Thalia
+      provider_voice_id: aura-2-thalia-en
 llm:
   provider: openrouter
   base_url: https://openrouter.ai/api/v1
   model: google/gemini-2.5-flash
   api_key_env: OPENROUTER_API_KEY
 memory:
-  provider: pinecone
-  index_name: voiceapp-memory
-  namespace: default
-  embed_model: llama-text-embed-v2
-  api_key_env: PINECONE_API_KEY
+  provider: neon
+  database_url_env: DATABASE_URL
+  embedding_model: openai/text-embedding-3-small
+  embedding_api_key_env: OPENROUTER_API_KEY
+  embedding_base_url: https://openrouter.ai/api/v1
 """.strip(),
         encoding="utf-8",
     )

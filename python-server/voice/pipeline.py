@@ -32,8 +32,8 @@ from pipecat.processors.aggregators.llm_response_universal import (
 )
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.serializers.base_serializer import FrameSerializer
-from pipecat.services.cartesia.tts import CartesiaTTSService
 from pipecat.services.deepgram.stt import DeepgramSTTService, LiveOptions
+from pipecat.services.deepgram.tts import DeepgramTTSService
 from pipecat.services.openai.llm import OpenAILLMService
 from pipecat.transports.websocket.fastapi import (
     FastAPIWebsocketParams,
@@ -479,11 +479,9 @@ class VoicePipelineFactory:
     def _default_tts_factory(
         config: AppConfig, provider_voice_id: str
     ) -> FrameProcessor:
-        return CartesiaTTSService(
+        return DeepgramTTSService(
             api_key=os.getenv(config.tts.api_key_env, ""),
-            voice_id=provider_voice_id,
-            model=config.tts.model,
-            sample_rate=SAMPLE_RATE,
-            encoding="pcm_s16le",
-            container="raw",
+            sample_rate=config.tts.sample_rate,
+            encoding=config.tts.encoding,
+            settings=DeepgramTTSService.Settings(voice=provider_voice_id),
         )

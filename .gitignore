@@ -9,3 +9,7 @@ local.properties
 *.egg-info/
 .pytest_cache/
 python-server/.data/
+.env
+**/.env
+**/.env.*
+!**/.env.example

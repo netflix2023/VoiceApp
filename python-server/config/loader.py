@@ -27,9 +27,11 @@ class SttConfig(BaseModel):
 class TtsConfig(BaseModel):
     """Text-to-speech provider settings and named voice profiles."""
 
-    provider: Literal["cartesia"] = "cartesia"
+    provider: Literal["deepgram"] = "deepgram"
     model: str = Field(min_length=1)
     api_key_env: str = Field(min_length=1)
+    encoding: str = "linear16"
+    sample_rate: int = Field(default=16000, gt=0)
     default_voice: str = Field(min_length=1)
     voices: dict[str, VoiceProfile] = Field(min_length=1)
 
@@ -59,15 +61,15 @@ class LlmConfig(BaseModel):
 
 
 class MemoryConfig(BaseModel):
-    """SQLite + Pinecone integrated-inference memory settings."""
+    """Neon PostgreSQL + pgvector memory settings."""
 
-    provider: Literal["pinecone"] = "pinecone"
-    index_name: str = Field(min_length=1)
-    namespace: str = "default"
-    embed_model: str = Field(min_length=1)
-    api_key_env: str = Field(min_length=1)
+    provider: Literal["neon"] = "neon"
+    database_url_env: str = Field(min_length=1)
+    embedding_model: str = Field(min_length=1)
+    embedding_dimensions: int = Field(default=1536, gt=0)
+    embedding_api_key_env: str = Field(min_length=1)
+    embedding_base_url: str = Field(min_length=1)
     top_k: int = Field(default=5, gt=0)
-    sqlite_path: str = ".data/voiceapp.db"
     resume_window_minutes: int = Field(default=15, gt=0)
 
 

@@ -6,3 +6,5 @@ _Log build failures, FUSE/ADB quirks, audio focus bugs, and root-cause fixes her
 - **Pipecat `PipelineParams` / VAD Wiring:** `pipecat-ai==1.18.0` configures Silero VAD on `LLMUserAggregatorParams(vad_analyzer=SileroVADAnalyzer(...))` rather than `PipelineParams(allow_interruptions=...)` or `FastAPIWebsocketParams`.
 - **Pipecat Deprecations:** `PipelineTask` and `PipelineRunner.run(task)` emit deprecation warnings in 1.18.0 (in favor of `PipelineWorker` / `add_workers()`), kept for Task 2 `build_task(...) -> PipelineTask` contract compatibility.
 - **TestClient Asyncio Loop Scope:** Added `asyncio_default_fixture_loop_scope = "function"` in `pyproject.toml` to eliminate `pytest-asyncio` deprecation warnings.
+- **Unit Test `.env` Isolation:** Added `tests/conftest.py` autouse fixture so `pytest` stays deterministic offline even when `python-server/.env` contains live Neon/API credentials.
+- **OpenRouter Key Format Check:** Live check on `.env` `OPENROUTER_API_KEY` returned `401 User not found.` (key ends in trailing `m`, 74 chars); `NeonMemoryStore` degraded gracefully without crashing.

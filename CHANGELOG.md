@@ -1,6 +1,11 @@
 # Changelog
 
 ## 2026-12-16
+- **Phase 2 Task 3 Pivot (Deepgram Aura-2 TTS + Neon `pgvector` 2-Key Stack):**
+  - Replaced Cartesia + Pinecone dependencies in `python-server/pyproject.toml` with `psycopg[binary]`, `pgvector`, `openai`, and `pipecat-ai[deepgram,openai,silero,rnnoise]`; ignored `.env` files in `.gitignore` and configured local + Google Drive `.env` files.
+  - Updated `config/models.yaml` and `config/loader.py` for Deepgram `aura-2` TTS (`aura-2-thalia-en`, `aura-2-orion-en`, `aura-2-apollo-en`) and Neon PostgreSQL `pgvector` (`sessions`, `turns`, `memories`, `vector(1536)`).
+  - Replaced `HybridMemoryStore` with `NeonMemoryStore` in `agent/memory.py`, swapped `voice/pipeline.py` to `DeepgramTTSService`, and added `tests/conftest.py` to isolate unit tests from `.env`.
+  - Logged `DEC-009` in `DECISIONS.md`; verified all 27 `pytest` tests plus live Neon `pgvector`, Deepgram Aura-2 TTS (`HTTP 200`), and Gemini (`HTTP 200`) endpoints.
 - **Phase 2 Task 3 (3-Tier Memory: RAM + SQLite + Pinecone Integrated Inference):**
   - Added `pinecone` (`11.0.0`) to `python-server/pyproject.toml` and synced `.venv`; ignored `python-server/.data/` in `.gitignore`.
   - Updated `config/models.yaml` and `config/loader.py` with voice-first `llm.system_prompt` (`max_tokens: 200`), `memory.sqlite_path`, and `memory.resume_window_minutes: 15`.

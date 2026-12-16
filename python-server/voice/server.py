@@ -7,7 +7,7 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from pipecat.pipeline.runner import PipelineRunner
 from pydantic import ValidationError
 
-from agent.memory import HybridMemoryStore, MemoryStore
+from agent.memory import MemoryStore, NeonMemoryStore
 from config.loader import AppConfig, load_config
 from voice.pipeline import VoicePipelineFactory
 from voice.protocol import (
@@ -30,7 +30,7 @@ def create_app(
     """Create and configure the Phase 2 FastAPI voice server application."""
     load_dotenv()
     app_config = config or load_config(DEFAULT_CONFIG_PATH)
-    store: MemoryStore = memory_store or HybridMemoryStore(app_config.memory)
+    store: MemoryStore = memory_store or NeonMemoryStore(app_config.memory)
     factory = pipeline_factory
     use_pipeline = pipeline_factory is not None
     if factory is None:

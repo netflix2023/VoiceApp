@@ -18,11 +18,11 @@
 - [x] **2.5** Verify end-to-end local loop (WAV -> STT -> LLM -> TTS -> `.tmp/out.wav`) and mid-sentence barge-in cutoff.
 - [x] **Break Checkpoint 2:** Stop, update logs, commit locally, and review audio loopback & barge-in results with Neftali.
 
-## Task 3: 3-Tier Memory (RAM + SQLite + Pinecone Integrated Inference)
-- [x] **3.1** Implement `agent/memory.py` (`HybridMemoryStore`) with local SQLite (`sessions`, `turns`) and Pinecone integrated inference (`upsert` on session close summary + explicit `save_fact`).
-- [x] **3.2** Wire memory recall into `VoicePipelineFactory` system context on `SESSION_START` / `WAKE_TRIGGERED` and archive on session close.
-- [x] **3.3** Write & pass hybrid tests (`tests/test_memory.py`: mocked Pinecone edge cases + live 2-session recall check).
-- [/] **Break Checkpoint 3:** Stop, update logs, commit locally, and verify cross-session recall with Neftali.
+## Task 3: Deepgram Aura-2 TTS & Neon `pgvector` Memory
+- [x] **3.1** Swap TTS to `DeepgramTTSService` (`aura-2-thalia-en`, `aura-2-orion-en`, `aura-2-apollo-en`) and implement `agent/memory.py` (`NeonMemoryStore` on Neon `pgvector`: `sessions`, `turns`, `memories`).
+- [x] **3.2** Wire `NeonMemoryStore` recall, turn logging (`truncated=True` on barge-in), 15-minute session resume, and archive into `VoicePipelineFactory` and `voice/server.py`.
+- [x] **3.3** Write & pass hybrid tests (`tests/test_memory.py` mocked Neon unit tests + live Neon `pgvector`, Deepgram Aura-2 TTS, and `.env` credential verification).
+- [/] **Break Checkpoint 3:** Stop, update logs, commit locally, and review Neon + Aura-2 verification with Neftali.
 
 ## Task 4: Live-Mic Soak Test & Galaxy S25 Tailscale Integration
 - [ ] **4.1** Add optional `--live-mic` mode to `tests/loopback_cli.py` for local voice soak testing.

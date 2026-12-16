@@ -6,26 +6,28 @@ stt:
   sample_rate: 16000
 
 tts:
-  provider: cartesia
-  model: sonic-3.6
-  api_key_env: CARTESIA_API_KEY
+  provider: deepgram
+  model: aura-2
+  api_key_env: DEEPGRAM_API_KEY
+  encoding: linear16
+  sample_rate: 16000
   default_voice: assistant
   voices:
     assistant:
       id: assistant
-      name: Skylar
-      provider_voice_id: db6b0ed5-d5d3-463d-ae85-518a07d3c2b4
-      description: Crisp, neutral conversational assistant voice
+      name: Thalia
+      provider_voice_id: aura-2-thalia-en
+      description: Clear, confident
     coach:
       id: coach
-      name: Daniel
-      provider_voice_id: 47c38ca4-5f35-497b-b1a3-415245fb35e1
-      description: Warm, steady pacing for brainstorming and review
+      name: Orion
+      provider_voice_id: aura-2-orion-en
+      description: Approachable, calm
     concise_ops:
       id: concise_ops
-      name: Archie
-      provider_voice_id: ef191366-f52f-447a-a398-ed8c0f2943a1
-      description: Brisk, direct voice for hands-free command execution
+      name: Apollo
+      provider_voice_id: aura-2-apollo-en
+      description: Confident, casual
 
 llm:
   provider: openrouter
@@ -40,13 +42,13 @@ llm:
     blocks unless explicitly in Silent Mode.
 
 memory:
-  provider: pinecone
-  index_name: voiceapp-memory
-  namespace: default
-  embed_model: llama-text-embed-v2
-  api_key_env: PINECONE_API_KEY
+  provider: neon
+  database_url_env: DATABASE_URL
+  embedding_model: openai/text-embedding-3-small
+  embedding_dimensions: 1536
+  embedding_api_key_env: OPENROUTER_API_KEY
+  embedding_base_url: https://openrouter.ai/api/v1
   top_k: 5
-  sqlite_path: .data/voiceapp.db
   resume_window_minutes: 15
 
 audio:
@@ -55,4 +57,3 @@ audio:
     confidence: 0.7
     start_secs: 0.2
     stop_secs: 0.6
-

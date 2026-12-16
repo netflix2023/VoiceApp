@@ -1,4 +1,3 @@
-import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -8,7 +7,7 @@ import pytest
 from pipecat.frames.frames import Frame
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 
-from agent.memory import HybridMemoryStore, MemoryHit
+from agent.memory import MemoryHit, NeonMemoryStore
 from config.loader import AppConfig, load_config
 from voice.pipeline import VoicePipelineFactory
 from voice.protocol import ClientEvent, ClientEventType, ServerEventType
@@ -23,16 +22,131 @@ class PassthroughProcessor(FrameProcessor):
         await self.push_frame(frame, direction)
 
 
+class FakeCursor:
+    def __init__(self, db: dict[str, Any]) -> None:
+        self.db = db
+        self.rows: list[Any] = []
+
+    def execute(self, sql: str, params: tuple[Any, ...] = ()) -> None:
+        self.db["queries"].append((sql, params))
+        norm = " ".join(sql.split()).lower()
+
+        if norm.startswith("insert into sessions"):
+            if "values (%s, %s, %s, null)" in norm:
+                sid, created_at, updated_at = params
+                existing = self.db["sessions"].get(sid)
+                if existing is None:
+                    self.db["sessions"][sid] = {
+                        "id": sid,
+                        "created_at": created_at,
+                        "updated_at": updated_at,
+                        "summary": None,
+                    }
+                else:
+                    existing["updated_at"] = updated_at
+            else:
+                sid, created_at, updated_at, summary = params
+                self.db["sessions"][sid] = {
+                    "id": sid,
+                    "created_at": created_at,
+                    "updated_at": updated_at,
+                    "summary": summary,
+                }
+        elif norm.startswith("insert into turns"):
+            sid, role, text, truncated, created_at = params
+            self.db["turns"].append(
+                {
+                    "id": len(self.db["turns"]) + 1,
+                    "session_id": sid,
+                    "role": role,
+                    "text": text,
+                    "truncated": truncated,
+                    "created_at": created_at,
+                }
+            )
+        elif norm.startswith("select updated_at from sessions"):
+            sid = params[0]
+            sess = self.db["sessions"].get(sid)
+            self.rows = [(sess["updated_at"],)] if sess else []
+        elif "from turns where session_id = ?" in norm or "from ( select id, role, text from turns" in norm:
+            sid = params[0]
+            limit = params[1]
+            matching = [t for t in self.db["turns"] if t["session_id"] == sid]
+            self.rows = [(t["role"], t["text"]) for t in matching[-limit:]]
+        elif norm.startswith("select role, text from turns"):
+            sid = params[0]
+            matching = [t for t in self.db["turns"] if t["session_id"] == sid]
+            self.rows = [(t["role"], t["text"]) for t in matching]
+        elif norm.startswith("insert into memories"):
+            sid, text, meta_json, emb, created_at = params
+            self.db["memories"].append(
+                {
+                    "session_id": sid,
+                    "text": text,
+                    "metadata": meta_json,
+                    "embedding": emb,
+                    "created_at": created_at,
+                }
+            )
+        elif "from memories" in norm:
+            top_k = params[-1]
+            self.rows = [
+                (m["text"], 0.94, str(m["created_at"]))
+                for m in self.db["memories"][:top_k]
+            ]
+
+    def fetchone(self) -> Any:
+        return self.rows[0] if self.rows else None
+
+    def fetchall(self) -> list[Any]:
+        return list(self.rows)
+
+    def __enter__(self) -> "FakeCursor":
+        return self
+
+    def __exit__(self, *args: Any) -> None:
+        pass
+
+
+class FakeConnection:
+    def __init__(self, db: dict[str, Any]) -> None:
+        self.db = db
+
+    def cursor(self) -> FakeCursor:
+        return FakeCursor(self.db)
+
+    def commit(self) -> None:
+        pass
+
+    def __enter__(self) -> "FakeConnection":
+        return self
+
+    def __exit__(self, *args: Any) -> None:
+        pass
+
+
+def make_fake_db() -> dict[str, Any]:
+    return {"sessions": {}, "turns": [], "memories": [], "queries": []}
+
+
 @pytest.fixture
 def app_config() -> AppConfig:
     return load_config(CONFIG_PATH)
 
 
-def test_sqlite_turns_and_15min_resume_window(
-    app_config: AppConfig, tmp_path: Path
-) -> None:
-    db_path = tmp_path / "voiceapp.db"
-    store = HybridMemoryStore(app_config.memory, sqlite_path=db_path)
+def test_neon_turns_and_15min_resume_window(app_config: AppConfig) -> None:
+    db = make_fake_db()
+    store = NeonMemoryStore(
+        app_config.memory,
+        database_url="postgresql://fake",
+        connect_fn=lambda _url: FakeConnection(db),
+        embed_fn=lambda _text: [0.01] * 1536,
+    )
+
+    assert any(
+        "create extension if not exists vector" in " ".join(q[0].split()).lower()
+        for q in db["queries"]
+    )
 
     store.append_turn("sess-1", "user", "What is my coffee order?")
     store.append_turn("sess-1", "assistant", "Black oat latte.", truncated=True)
@@ -40,136 +154,83 @@ def test_sqlite_turns_and_15min_resume_window(
     recent = store.get_recent_turns("sess-1", limit=10, max_age_minutes=15)
     assert len(recent) == 2
     assert recent[0] == {"role": "user", "content": "What is my coffee order?"}
-    assert recent[1]["role"] == "assistant"
-    assert recent[1]["content"] == "Black oat latte."
+    assert db["turns"][1]["truncated"] is True
 
-    # Verify truncated flag persisted in SQLite
-    with sqlite3.connect(db_path) as conn:
-        row = conn.execute(
-            "SELECT truncated FROM turns WHERE session_id = ? AND role = 'assistant'",
-            ("sess-1",),
-        ).fetchone()
-    assert row is not None and row[0] == 1
-
-    # Simulate expired session updated 20 minutes ago -> returns empty
-    expired_ts = (datetime.now(timezone.utc) - timedelta(minutes=20)).isoformat()
-    with sqlite3.connect(db_path) as conn:
-        conn.execute(
-            "UPDATE sessions SET updated_at = ? WHERE id = ?", (expired_ts, "sess-1")
-        )
-        conn.commit()
-
+    # Expire session -> returns empty
+    db["sessions"]["sess-1"]["updated_at"] = datetime.now(timezone.utc) - timedelta(
+        minutes=20
+    )
     assert store.get_recent_turns("sess-1", limit=10, max_age_minutes=15) == []
 
 
-def test_pinecone_recall_save_fact_and_archive(
-    app_config: AppConfig, tmp_path: Path
-) -> None:
-    mock_index = MagicMock()
-    mock_index.search.return_value = {
-        "result": {
-            "hits": [
-                {
-                    "_score": 0.92,
-                    "fields": {
-                        "text": "User prefers Cartesia Skylar voice.",
-                        "timestamp": "2026-12-16T08:00:00+00:00",
-                    },
-                },
-                {
-                    "_score": 0.78,
-                    "fields": {
-                        "text": "User lives in Austin.",
-                        "timestamp": "2026-12-15T10:00:00+00:00",
-                    },
-                },
-            ]
-        }
-    }
-
-    store = HybridMemoryStore(
-        app_config.memory, sqlite_path=tmp_path / "m.db", pinecone_index=mock_index
+def test_neon_save_fact_recall_and_archive(app_config: AppConfig) -> None:
+    db = make_fake_db()
+    store = NeonMemoryStore(
+        app_config.memory,
+        database_url="postgresql://fake",
+        connect_fn=lambda _url: FakeConnection(db),
+        embed_fn=lambda _text: [0.02] * 1536,
     )
 
-    store.save_fact("User prefers Cartesia Skylar voice.", metadata={"source": "explicit"})
-    mock_index.upsert_records.assert_called_once()
-    call_kwargs = mock_index.upsert_records.call_args.kwargs
-    assert call_kwargs["namespace"] == app_config.memory.namespace
-    assert call_kwargs["records"][0]["text"] == "User prefers Cartesia Skylar voice."
-    assert call_kwargs["records"][0]["source"] == "explicit"
+    store.save_fact("User prefers Deepgram Thalia voice.", metadata={"source": "explicit"})
+    assert len(db["memories"]) == 1
+    assert db["memories"][0]["text"] == "User prefers Deepgram Thalia voice."
 
-    hits = store.recall("voice preference", top_k=2)
-    assert len(hits) == 2
+    hits = store.recall("voice preference", top_k=3)
+    assert len(hits) == 1
     assert isinstance(hits[0], MemoryHit)
-    assert hits[0].score == 0.92
-    assert "Skylar" in hits[0].text
+    assert "Thalia" in hits[0].text
+    assert hits[0].score == 0.94
 
     # Extractive summary archive when summary_text is None
-    mock_index.upsert_records.reset_mock()
     store.append_turn("sess-2", "user", "Remind me to buy filters.")
     store.append_turn("sess-2", "assistant", "Got it, buy filters.")
     store.summarize_and_archive("sess-2")
 
-    mock_index.upsert_records.assert_called_once()
-    archived_rec = mock_index.upsert_records.call_args.kwargs["records"][0]
-    assert "buy filters" in archived_rec["text"]
+    assert db["sessions"]["sess-2"]["summary"] is not None
+    assert "buy filters" in db["sessions"]["sess-2"]["summary"]
+    assert len(db["memories"]) == 2
 
 
-def test_pinecone_offline_graceful_fallback(
-    app_config: AppConfig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_neon_offline_graceful_fallback(
+    app_config: AppConfig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv(app_config.memory.api_key_env, raising=False)
-    store_no_key = HybridMemoryStore(app_config.memory, sqlite_path=tmp_path / "nokey.db")
-    assert store_no_key.recall("anything") == []
-    store_no_key.save_fact("Should not crash offline.")
-    store_no_key.append_turn("sess-off", "user", "Hello")
-    store_no_key.summarize_and_archive("sess-off")
+    monkeypatch.delenv(app_config.memory.database_url_env, raising=False)
+    monkeypatch.delenv(app_config.memory.embedding_api_key_env, raising=False)
 
-    # Even if Pinecone SDK raises an exception, methods degrade cleanly
-    broken_index = MagicMock()
-    broken_index.search.side_effect = RuntimeError("network down")
-    broken_index.upsert_records.side_effect = RuntimeError("network down")
-    store_err = HybridMemoryStore(
-        app_config.memory, sqlite_path=tmp_path / "err.db", pinecone_index=broken_index
+    store_no_db = NeonMemoryStore(app_config.memory)
+    assert store_no_db.recall("anything") == []
+    assert store_no_db.get_recent_turns("sess-none") == []
+    store_no_db.append_turn("sess-off", "user", "Hello")
+    store_no_db.save_fact("Should not crash offline.")
+    store_no_db.summarize_and_archive("sess-off")
+
+    broken_conn = MagicMock(side_effect=RuntimeError("db unreachable"))
+    store_err = NeonMemoryStore(
+        app_config.memory,
+        database_url="postgresql://fake",
+        connect_fn=broken_conn,
+        embed_fn=lambda _text: [0.0] * 1536,
     )
     assert store_err.recall("anything") == []
-    store_err.save_fact("Still safe.")
+    store_err.save_fact("Safe fallback.")
 
 
 @pytest.mark.asyncio
-async def test_two_session_recall_and_resume_in_pipeline(
-    app_config: AppConfig, tmp_path: Path
-) -> None:
-    # Shared in-memory fake Pinecone index across Session 1 and Session 2
-    stored_records: list[dict[str, Any]] = []
-
-    class FakePineconeIndex:
-        def upsert_records(self, *, namespace: str, records: list[dict[str, Any]]) -> None:
-            stored_records.extend(records)
-
-        def search(self, *, namespace: str, inputs: dict[str, str], top_k: int) -> dict[str, Any]:
-            hits = [
-                {
-                    "_score": 0.95,
-                    "fields": {"text": rec["text"], "timestamp": rec.get("timestamp", "")},
-                }
-                for rec in stored_records[:top_k]
-            ]
-            return {"result": {"hits": hits}}
-
-    db_path = tmp_path / "two_session.db"
-    fake_index = FakePineconeIndex()
-    store = HybridMemoryStore(
-        app_config.memory, sqlite_path=db_path, pinecone_index=fake_index
+async def test_two_session_recall_and_resume_in_pipeline(app_config: AppConfig) -> None:
+    db = make_fake_db()
+    store = NeonMemoryStore(
+        app_config.memory,
+        database_url="postgresql://fake",
+        connect_fn=lambda _url: FakeConnection(db),
+        embed_fn=lambda _text: [0.03] * 1536,
     )
 
-    # Session 1 saves a fact and closes with summary
     store.save_fact("My dog's name is Taco.")
     store.append_turn("sess-resume", "user", "Can we check my notes?")
     store.append_turn("sess-resume", "assistant", "Sure, checking notes now.")
     store.summarize_and_archive("sess-resume", summary_text="Checked user notes.")
 
-    # Session 2 starts and resumes + recalls memories
     factory = VoicePipelineFactory(
         config=app_config,
         stt_factory=lambda _cfg: PassthroughProcessor(),
@@ -178,12 +239,9 @@ async def test_two_session_recall_and_resume_in_pipeline(
         memory_store=store,
     )
 
-    emitted_events: list[dict[str, Any]] = []
-
     class FakeWs:
         async def send_text(self, text: str) -> None:
-            import json
-            emitted_events.append(json.loads(text))
+            pass
 
         async def close(self, code: int = 1000) -> None:
             pass
@@ -202,7 +260,6 @@ async def test_two_session_recall_and_resume_in_pipeline(
     assert "Taco" in system_text
     assert any(m["content"] == "Can we check my notes?" for m in messages[1:])
 
-    # Hydrate emits THINKING_STATUS notification for recalled memories
     status_events = await factory.hydrate_session_memory(session2, recall_query="notes")
     assert any(e.type == ServerEventType.THINKING_STATUS for e in status_events)
     assert any("Recalled" in e.payload["summary"] for e in status_events)

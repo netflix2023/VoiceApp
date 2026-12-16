@@ -76,7 +76,18 @@ _Record every non-trivial choice, why it was made, and how to reverse it later._
 - **Choice:**
   - Add CPU `RNNoiseFilter` (`pipecat-ai[rnnoise]`) as `audio_in_filter` before Silero VAD when `audio.noise_suppression: true` in `config/models.yaml`, with a warning log + no-op `None` fallback if native `pyrnnoise` is unavailable, plus configurable Silero VAD thresholds (`confidence`, `start_secs`, `stop_secs`).
   - Add `SessionState.EXECUTING` (`IDLE -> LISTENING -> THINKING -> EXECUTING -> SPEAKING -> IDLE`) and `ServerEventType.THINKING_STATUS` (`{"summary": str}`) while keeping `shared/protocol.md` read-only. Never stream raw LLM chain-of-thought to TTS.
-  - Use a voice-first `llm.system_prompt` (`max_tokens: 200`) and a 15-minute SQLite `sessions`/`turns` resume window paired with Pinecone integrated inference (`upsert_records` on session close / `save_fact`).
+  - Use a voice-first `llm.system_prompt` (`max_tokens: 200`) and a 15-minute session resume window.
   - Defer multi-agent `SpeechQueue` and Android notification TTS to Phase 3.
 - **Why:** Suppresses background noise before VAD to prevent false barge-ins, prepares the state machine for Phase 3 tool calls without refactors, and avoids exposing raw reasoning tokens to speech output.
 - **Reversible:** Yes — toggle `audio.noise_suppression: false` or adjust `audio.vad` in `config/models.yaml`.
+
+---
+
+## DEC-009: 2-Key Stack Pivot (Deepgram Aura-2 TTS + Neon PostgreSQL `pgvector`)
+- **Date:** 2026-12-16
+- **Status:** Accepted
+- **Choice:**
+  - Switch TTS from Cartesia Sonic to Pipecat's `DeepgramTTSService` (`aura-2` voices: `aura-2-thalia-en`, `aura-2-orion-en`, `aura-2-apollo-en`), reusing `DEEPGRAM_API_KEY` at 16 kHz `linear16`.
+  - Replace local SQLite + Pinecone with `NeonMemoryStore` backed by Neon PostgreSQL + `pgvector` (`sessions`, `turns`, `memories` with `vector(1536)`), connected via `DATABASE_URL` and `psycopg[binary]` + `pgvector`, using OpenAI-compatible embeddings.
+- **Why:** Consolidates voice/LLM/memory to just 2 API keys (`DEEPGRAM_API_KEY`, `OPENROUTER_API_KEY`) plus `DATABASE_URL`, eliminates Cartesia/Pinecone key sprawl, and unifies short-term turns and long-term semantic memory in Neon Serverless Postgres.
+- **Reversible:** Yes — `MemoryStore` Protocol and `VoicePipelineFactory` factories abstract both providers cleanly.
