@@ -8,7 +8,7 @@ from pipecat.pipeline.runner import PipelineRunner
 from pydantic import ValidationError
 
 from config.loader import AppConfig, load_config
-from voice.pipeline import MAX_CONSECUTIVE_ERRORS, VoicePipelineFactory
+from voice.pipeline import VoicePipelineFactory
 from voice.protocol import (
     FRAME_BYTES,
     SAMPLE_RATE,
@@ -76,7 +76,6 @@ def create_app(
 async def _run_state_loop(
     websocket: WebSocket, session: VoiceSessionManager
 ) -> None:
-    consecutive_errors = 0
     while True:
         message = await websocket.receive()
         if message.get("type") == "websocket.disconnect":
@@ -89,9 +88,14 @@ async def _run_state_loop(
         else:
             continue
 
-        consecutive_errors = 0 if ok else consecutive_errors + 1
+        should_close = False
+        if ok:
+            session.reset_errors()
+        else:
+            should_close = session.record_error()
+
         await _send_events(websocket, outgoing)
-        if consecutive_errors > MAX_CONSECUTIVE_ERRORS:
+        if should_close:
             await websocket.close(code=1008)
             break
 

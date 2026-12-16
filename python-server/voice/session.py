@@ -11,6 +11,9 @@ from voice.protocol import (
 )
 
 
+MAX_CONSECUTIVE_ERRORS: int = 10
+
+
 class VoiceSessionManager:
     """Manages state, mode, voice profile, and barge-in transitions for one voice connection."""
 
@@ -20,6 +23,16 @@ class VoiceSessionManager:
         self.mode: OperatingMode = OperatingMode.COMMAND
         self.voice_id: str = config.tts.default_voice
         self.frames_received: int = 0
+        self.consecutive_errors: int = 0
+
+    def record_error(self) -> bool:
+        """Increment consecutive error count; return True when disconnect threshold exceeded."""
+        self.consecutive_errors += 1
+        return self.consecutive_errors > MAX_CONSECUTIVE_ERRORS
+
+    def reset_errors(self) -> None:
+        """Reset consecutive error counter after a valid frame."""
+        self.consecutive_errors = 0
 
     def handle_audio_frame(self, frame: bytes) -> list[ServerEvent]:
         """Validate and accept an incoming 1,024-byte PCM audio frame."""
@@ -44,9 +57,27 @@ class VoiceSessionManager:
         }
         return handlers[event.type](event)
 
-    def start_speaking(self) -> list[ServerEvent]:
-        """Transition THINKING -> SPEAKING when TTS playback starts."""
+    def start_executing(self, summary: str = "Processing request...") -> list[ServerEvent]:
+        """Transition THINKING -> EXECUTING with a concise status summary."""
         if self.state != SessionState.THINKING:
+            raise ValueError(
+                f"Cannot enter EXECUTING from state '{self.state.value}'"
+            )
+        self.state = SessionState.EXECUTING
+        return [
+            ServerEvent(
+                type=ServerEventType.STATE_CHANGED,
+                payload={"state": self.state},
+            ),
+            ServerEvent(
+                type=ServerEventType.THINKING_STATUS,
+                payload={"summary": summary},
+            ),
+        ]
+
+    def start_speaking(self) -> list[ServerEvent]:
+        """Transition THINKING or EXECUTING -> SPEAKING when TTS playback starts."""
+        if self.state not in {SessionState.THINKING, SessionState.EXECUTING}:
             raise ValueError(
                 f"Cannot enter SPEAKING from state '{self.state.value}'"
             )

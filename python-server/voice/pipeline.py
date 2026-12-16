@@ -1,9 +1,10 @@
 import json
+import logging
 import os
 from collections.abc import Awaitable, Callable
-from typing import Any
 
 from fastapi import WebSocket
+from pipecat.audio.filters.base_audio_filter import BaseAudioFilter
 from pipecat.audio.vad.silero import SileroVADAnalyzer
 from pipecat.audio.vad.vad_analyzer import VADParams
 from pipecat.frames.frames import (
@@ -18,6 +19,7 @@ from pipecat.frames.frames import (
     OutputTransportMessageUrgentFrame,
     TTSUpdateSettingsFrame,
     UserStartedSpeakingFrame,
+    UserStoppedSpeakingFrame,
 )
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.task import PipelineParams, PipelineTask
@@ -51,7 +53,7 @@ from voice.protocol import (
 )
 from voice.session import VoiceSessionManager
 
-MAX_CONSECUTIVE_ERRORS = 10
+logger = logging.getLogger(__name__)
 
 SttFactory = Callable[[AppConfig], FrameProcessor]
 LlmFactory = Callable[[AppConfig], FrameProcessor]
@@ -77,7 +79,6 @@ class VoiceAppFrameSerializer(FrameSerializer):
         self._session = session
         self._on_events = on_events
         self._on_fatal_error = on_fatal_error
-        self.consecutive_errors = 0
 
     async def serialize(self, frame: Frame) -> str | bytes | None:
         if self.should_ignore_frame(frame):
@@ -96,7 +97,7 @@ class VoiceAppFrameSerializer(FrameSerializer):
         if isinstance(data, bytes):
             try:
                 events = self._session.handle_audio_frame(data)
-                self.consecutive_errors = 0
+                self._session.reset_errors()
                 if events and self._on_events is not None:
                     await self._on_events(events)
                 return InputAudioRawFrame(
@@ -110,7 +111,7 @@ class VoiceAppFrameSerializer(FrameSerializer):
             payload = json.loads(data)
             event = ClientEvent.model_validate(payload)
             events = self._session.handle_client_event(event)
-            self.consecutive_errors = 0
+            self._session.reset_errors()
         except (json.JSONDecodeError, ValidationError, ValueError) as exc:
             await self._handle_error("INVALID_EVENT", str(exc))
             return None
@@ -130,7 +131,7 @@ class VoiceAppFrameSerializer(FrameSerializer):
         return None
 
     async def _handle_error(self, code: str, message: str) -> None:
-        self.consecutive_errors += 1
+        should_close = self._session.record_error()
         if self._on_events is not None:
             await self._on_events(
                 [
@@ -140,10 +141,7 @@ class VoiceAppFrameSerializer(FrameSerializer):
                     )
                 ]
             )
-        if (
-            self.consecutive_errors > MAX_CONSECUTIVE_ERRORS
-            and self._on_fatal_error is not None
-        ):
+        if should_close and self._on_fatal_error is not None:
             await self._on_fatal_error()
 
 
@@ -157,7 +155,9 @@ class SessionBridgeProcessor(FrameProcessor):
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)
 
-        if isinstance(frame, BotStartedSpeakingFrame):
+        if isinstance(frame, UserStoppedSpeakingFrame):
+            await self._emit_user_stopped()
+        elif isinstance(frame, BotStartedSpeakingFrame):
             await self._emit_bot_started()
         elif isinstance(frame, (UserStartedSpeakingFrame, InterruptionFrame)):
             await self._emit_barge_in_if_speaking()
@@ -165,6 +165,20 @@ class SessionBridgeProcessor(FrameProcessor):
             await self._emit_bot_stopped()
 
         await self.push_frame(frame, direction)
+
+    async def _emit_user_stopped(self) -> None:
+        if self._session.state != SessionState.LISTENING:
+            return
+        events = self._session.handle_client_event(
+            ClientEvent(type=ClientEventType.END_OF_UTTERANCE)
+        )
+        events.append(
+            ServerEvent(
+                type=ServerEventType.THINKING_STATUS,
+                payload={"summary": "Processing request..."},
+            )
+        )
+        await self._push_events(events)
 
     async def _emit_bot_started(self) -> None:
         if self._session.state == SessionState.LISTENING:
@@ -231,6 +245,26 @@ class VoicePipelineFactory:
         )
         return all(bool(os.getenv(var)) for var in required_vars)
 
+    def create_audio_in_filter(self) -> BaseAudioFilter | None:
+        """Build CPU RNNoise filter when enabled, or gracefully fall back to None."""
+        if not self.config.audio.noise_suppression:
+            return None
+        try:
+            from pipecat.audio.filters import rnnoise_filter
+
+            if rnnoise_filter.RNNoise is None:
+                logger.warning(
+                    "RNNoise native library unavailable; falling back to unfiltered audio."
+                )
+                return None
+            return rnnoise_filter.RNNoiseFilter()
+        except Exception as exc:
+            logger.warning(
+                "Failed to initialize RNNoiseFilter (%s); falling back to unfiltered audio.",
+                exc,
+            )
+            return None
+
     def build_task(
         self, ws: WebSocket, session: VoiceSessionManager
     ) -> PipelineTask:
@@ -247,12 +281,14 @@ class VoicePipelineFactory:
             on_events=emit_events,
             on_fatal_error=close_on_errors,
         )
+        audio_in_filter = self.create_audio_in_filter()
         transport = FastAPIWebsocketTransport(
             websocket=ws,
             params=FastAPIWebsocketParams(
                 audio_in_enabled=True,
                 audio_in_sample_rate=SAMPLE_RATE,
                 audio_in_channels=CHANNELS,
+                audio_in_filter=audio_in_filter,
                 audio_out_enabled=True,
                 audio_out_sample_rate=SAMPLE_RATE,
                 audio_out_channels=CHANNELS,
@@ -267,7 +303,13 @@ class VoicePipelineFactory:
         profile = self.config.get_voice(session.voice_id)
         tts = self._tts_factory(self.config, profile.provider_voice_id)
 
-        vad = SileroVADAnalyzer(params=VADParams(stop_secs=0.6))
+        vad = SileroVADAnalyzer(
+            params=VADParams(
+                confidence=self.config.audio.vad.confidence,
+                start_secs=self.config.audio.vad.start_secs,
+                stop_secs=self.config.audio.vad.stop_secs,
+            )
+        )
         context = LLMContext(
             messages=[
                 {

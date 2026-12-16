@@ -67,3 +67,15 @@ _Record every non-trivial choice, why it was made, and how to reverse it later._
 - **Choice:** Define Phase 2 JSON control events in `python-server/voice/protocol.py` (`ClientEventType`: `WAKE_TRIGGERED`, `SESSION_START`, `SET_VOICE`, `SET_MODE`, `END_OF_UTTERANCE`, `BARGE_IN`, `SESSION_END`; `ServerEventType`: `STATE_CHANGED`, `PLAY_CUE`, `CLEAR_AUDIO`, `VOICE_CHANGED`, `MODE_CHANGED`, `ERROR`) using the existing `{"type", "id", "payload"}` envelope without editing `shared/protocol.md`.
 - **Why:** Avoids merge conflicts with Phase 1 work on `feat/phase1-audio-shell` while establishing strict Pydantic schemas for `VoiceSessionManager` and `/ws/voice`.
 - **Reversible:** Yes — once Phase 1 and Phase 2 branches align, merge the finalized event table into `shared/protocol.md`.
+
+---
+
+## DEC-008: Loud-Environment Filtering, `EXECUTING` State, `THINKING_STATUS`, and Phase 3 Deferrals
+- **Date:** 2026-12-16
+- **Status:** Accepted
+- **Choice:**
+  - Add CPU `RNNoiseFilter` (`pipecat-ai[rnnoise]`) as `audio_in_filter` before Silero VAD when `audio.noise_suppression: true` in `config/models.yaml`, with a warning log + no-op `None` fallback if native `pyrnnoise` is unavailable, plus configurable Silero VAD thresholds (`confidence`, `start_secs`, `stop_secs`).
+  - Add `SessionState.EXECUTING` (`IDLE -> LISTENING -> THINKING -> EXECUTING -> SPEAKING -> IDLE`) and `ServerEventType.THINKING_STATUS` (`{"summary": str}`) while keeping `shared/protocol.md` read-only. Never stream raw LLM chain-of-thought to TTS.
+  - Defer multi-agent `SpeechQueue` and Android notification TTS to Phase 3.
+- **Why:** Suppresses background noise before VAD to prevent false barge-ins, prepares the state machine for Phase 3 tool calls without refactors, and avoids exposing raw reasoning tokens to speech output.
+- **Reversible:** Yes — toggle `audio.noise_suppression: false` or adjust `audio.vad` in `config/models.yaml`.

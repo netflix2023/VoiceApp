@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from fastapi.testclient import TestClient
+from pipecat.audio.filters.rnnoise_filter import RNNoiseFilter
 from pipecat.frames.frames import (
     BotStartedSpeakingFrame,
     BotStoppedSpeakingFrame,
@@ -14,6 +15,7 @@ from pipecat.frames.frames import (
     OutputTransportMessageUrgentFrame,
     TTSUpdateSettingsFrame,
     UserStartedSpeakingFrame,
+    UserStoppedSpeakingFrame,
 )
 from pipecat.pipeline.task import PipelineTask
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
@@ -211,3 +213,58 @@ def test_ws_closes_after_more_than_10_consecutive_malformed_frames(
         assert err["type"] == ServerEventType.ERROR
         with pytest.raises(WebSocketDisconnect):
             ws.receive_json()
+
+
+def test_rnnoise_audio_filter_enabled_disabled_and_fallback(
+    app_config: AppConfig, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    assert app_config.audio.noise_suppression is True
+    assert app_config.audio.vad.confidence == 0.7
+
+    factory = VoicePipelineFactory(config=app_config)
+    audio_filter = factory.create_audio_in_filter()
+    assert isinstance(audio_filter, RNNoiseFilter)
+
+    # Disabled toggle returns None cleanly
+    disabled_cfg = app_config.model_copy(
+        update={"audio": app_config.audio.model_copy(update={"noise_suppression": False})}
+    )
+    assert VoicePipelineFactory(config=disabled_cfg).create_audio_in_filter() is None
+
+    # Missing native RNNoise binary falls back to None with a warning log
+    import pipecat.audio.filters.rnnoise_filter as rn_mod
+
+    monkeypatch.setattr(rn_mod, "RNNoise", None)
+    with caplog.at_level("WARNING"):
+        fallback = factory.create_audio_in_filter()
+    assert fallback is None
+    assert "RNNoise" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_session_bridge_emits_thinking_status_on_user_stopped_speaking(
+    app_config: AppConfig,
+) -> None:
+    session = VoiceSessionManager(app_config)
+    session.state = SessionState.LISTENING
+    emitted: list[dict[str, Any]] = []
+    bridge = SessionBridgeProcessor(session=session)
+
+    async def capture_push(
+        frame: Frame, direction: FrameDirection = FrameDirection.DOWNSTREAM
+    ) -> None:
+        if isinstance(frame, OutputTransportMessageUrgentFrame) and isinstance(
+            frame.message, dict
+        ):
+            emitted.append(frame.message)
+
+    bridge.push_frame = capture_push  # type: ignore[method-assign]
+
+    await bridge.process_frame(UserStoppedSpeakingFrame(), FrameDirection.DOWNSTREAM)
+    assert session.state == SessionState.THINKING
+    assert [evt["type"] for evt in emitted] == [
+        ServerEventType.STATE_CHANGED,
+        ServerEventType.PLAY_CUE,
+        ServerEventType.THINKING_STATUS,
+    ]
+    assert emitted[2]["payload"]["summary"] == "Processing request..."

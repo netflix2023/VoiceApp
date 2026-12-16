@@ -2,11 +2,10 @@
 
 ## 2026-12-16
 - **Phase 2 Task 2 (Pipecat Voice Loop & Local WAV Loopback Harness):**
-  - Updated `python-server/pyproject.toml` with `pipecat-ai[deepgram,cartesia,openai,silero]` (`1.18.0`) and `websockets`, synced into local `.venv`.
-  - Updated `config/models.yaml` to Cartesia `sonic-3.6` with approved voice UUIDs (`Skylar`, `Daniel`, `Archie`).
-  - Implemented `voice/pipeline.py` (`VoicePipelineFactory`, `VoiceAppFrameSerializer`, `SessionBridgeProcessor`) with Silero VAD, runtime `SET_VOICE` switching, `CLEAR_AUDIO` barge-in flush, and `AudioCue.DONE`.
-  - Wired `VoicePipelineFactory` into `voice/server.py` `/ws/voice` with offline state-loop fallback when API keys are unset and >10 consecutive malformed frame disconnect policy.
-  - Built `tests/loopback_cli.py` and `tests/test_pipeline.py`; verified 19 passing tests and mocked Pipecat loopback WAV round-trip + barge-in `CLEAR_AUDIO`.
+  - Updated `python-server/pyproject.toml` with `pipecat-ai[deepgram,cartesia,openai,silero,rnnoise]` (`1.18.0`, `pyrnnoise==0.4.6`) and `websockets`, synced into local `.venv`.
+  - Updated `config/models.yaml` and `config/loader.py` with Cartesia `sonic-3.6`, approved voice UUIDs (`Skylar`, `Daniel`, `Archie`), and `audio` settings (`noise_suppression`, Silero VAD thresholds).
+  - Implemented `voice/pipeline.py` (`VoicePipelineFactory`, `VoiceAppFrameSerializer`, `SessionBridgeProcessor`) with CPU `RNNoiseFilter` (+ graceful fallback), Silero VAD tuning, runtime `SET_VOICE` switching, `THINKING_STATUS`, `CLEAR_AUDIO` barge-in flush, and `AudioCue.DONE`.
+  - Updated `voice/protocol.py`, `voice/session.py`, and `voice/server.py` with `SessionState.EXECUTING`, `THINKING_STATUS`, offline fallback, and shared >10 consecutive malformed-frame disconnect guard; logged `DEC-008` in `DECISIONS.md` and isolated Phase 2 tasks in `python-server/todo.md`.
 - **Phase 2 Task 1 (Contracts, Config Loader & `/ws/voice` State Skeleton):**
   - Added `python-server/pyproject.toml` and installed FastAPI/Pydantic/PyYAML/pytest dependencies into local `.venv`.
   - Added `config/models.yaml` (Deepgram Nova-3, Cartesia Sonic with 3 voice profiles, OpenRouter Gemini LLM, Pinecone memory) and `config/loader.py`.

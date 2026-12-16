@@ -151,6 +151,44 @@ def test_synthetic_pcm_and_invalid_transition_edge_cases(app_config: AppConfig) 
     with pytest.raises(ValueError, match="END_OF_UTTERANCE"):
         session.handle_client_event(ClientEvent(type=ClientEventType.END_OF_UTTERANCE))
 
+
+def test_executing_state_and_thinking_status_and_error_threshold(
+    app_config: AppConfig,
+) -> None:
+    session = VoiceSessionManager(app_config)
+    session.handle_client_event(ClientEvent(type=ClientEventType.SESSION_START))
+    session.handle_client_event(ClientEvent(type=ClientEventType.END_OF_UTTERANCE))
+
+    events = session.start_executing("Running workspace check...")
+    assert session.state == SessionState.EXECUTING
+    assert [e.type for e in events] == [
+        ServerEventType.STATE_CHANGED,
+        ServerEventType.THINKING_STATUS,
+    ]
+    assert events[1].payload["summary"] == "Running workspace check..."
+
+    # EXECUTING -> SPEAKING -> IDLE
+    speak_events = session.start_speaking()
+    assert session.state == SessionState.SPEAKING
+    assert speak_events[0].type == ServerEventType.STATE_CHANGED
+
+    # Error counter resets on success and trips after >10 consecutive errors
+    for _ in range(10):
+        assert session.record_error() is False
+    session.reset_errors()
+    for _ in range(10):
+        assert session.record_error() is False
+    assert session.record_error() is True
+
+    session.finish_speaking()
+    assert session.state == SessionState.IDLE
+
+
+def test_synthetic_pcm_and_invalid_transition_edge_cases_continued(
+    app_config: AppConfig,
+) -> None:
+    session = VoiceSessionManager(app_config)
+
     with pytest.raises(ValueError, match="BARGE_IN"):
         session.handle_client_event(ClientEvent(type=ClientEventType.BARGE_IN))
 

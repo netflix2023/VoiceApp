@@ -9,7 +9,7 @@ dependencies = [
     "pydantic>=2.9.0",
     "pyyaml>=6.0.2",
     "python-dotenv>=1.0.1",
-    "pipecat-ai[deepgram,cartesia,openai,silero]>=0.0.50",
+    "pipecat-ai[deepgram,cartesia,openai,silero,rnnoise]>=0.0.50",
     "websockets>=13.0",
 ]
 

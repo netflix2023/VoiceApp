@@ -11,8 +11,8 @@
 - [x] **Break Checkpoint 1:** Stop, update `todo.md` / `CHANGELOG.md` / `DECISIONS.md`, commit locally, and present test results to Neftali before starting Task 2.
 
 ## Task 2: Pipecat Voice Loop & Local WAV Loopback Harness
-- [x] **2.1** Add `pipecat-ai` (with Silero VAD, Deepgram, Cartesia, OpenAI extras) to `pyproject.toml` and local `.venv`.
-- [x] **2.2** Implement `voice/pipeline.py` (`VoicePipelineFactory`) with `allow_interruptions=True`, `CLEAR_AUDIO` barge-in flush, and runtime `SET_VOICE` switching.
+- [x] **2.1** Add `pipecat-ai` (with Silero VAD, Deepgram, Cartesia, OpenAI, RNNoise extras) to `pyproject.toml` and local `.venv`.
+- [x] **2.2** Implement `voice/pipeline.py` (`VoicePipelineFactory`) with CPU `RNNoiseFilter` (`audio_in_filter`), configurable Silero VAD, `allow_interruptions=True`, `THINKING_STATUS`, `EXECUTING`, `CLEAR_AUDIO` barge-in flush, and runtime `SET_VOICE` switching.
 - [x] **2.3** Wire `VoicePipelineFactory` into `voice/server.py` `/ws/voice`.
 - [x] **2.4** Implement `tests/loopback_cli.py` (deterministic 16 kHz / 32 ms `.wav` fixture streamer, synthetic barge-in injector, TTS PCM recorder to `.tmp/`).
 - [x] **2.5** Verify end-to-end local loop (WAV -> STT -> LLM -> TTS -> `.tmp/out.wav`) and mid-sentence barge-in cutoff.
@@ -28,3 +28,4 @@
 - [ ] **4.1** Add optional `--live-mic` mode to `tests/loopback_cli.py` for local voice soak testing.
 - [ ] **4.2** Verify server binding over Tailscale and run end-to-end locked-phone test with Phase 1 Android client (wake word -> ducking -> STT -> LLM -> TTS -> barge-in).
 - [ ] **Break Checkpoint 4:** Phase 2 Definition of Done sign-off with Neftali.
+

@@ -34,6 +34,7 @@ class SessionState(StrEnum):
     IDLE = "idle"
     LISTENING = "listening"
     THINKING = "thinking"
+    EXECUTING = "executing"
     SPEAKING = "speaking"
 
 
@@ -54,6 +55,7 @@ class ServerEventType(StrEnum):
 
     STATE_CHANGED = "STATE_CHANGED"
     PLAY_CUE = "PLAY_CUE"
+    THINKING_STATUS = "THINKING_STATUS"
     CLEAR_AUDIO = "CLEAR_AUDIO"
     VOICE_CHANGED = "VOICE_CHANGED"
     MODE_CHANGED = "MODE_CHANGED"

@@ -43,3 +43,10 @@ memory:
   api_key_env: PINECONE_API_KEY
   top_k: 5
 
+audio:
+  noise_suppression: true
+  vad:
+    confidence: 0.7
+    start_secs: 0.2
+    stop_secs: 0.6
+

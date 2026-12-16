@@ -64,6 +64,21 @@ class MemoryConfig(BaseModel):
     top_k: int = Field(default=5, gt=0)
 
 
+class VadConfig(BaseModel):
+    """Silero VAD tuning thresholds for noisy environments."""
+
+    confidence: float = Field(default=0.7, ge=0.0, le=1.0)
+    start_secs: float = Field(default=0.2, gt=0.0)
+    stop_secs: float = Field(default=0.6, gt=0.0)
+
+
+class AudioConfig(BaseModel):
+    """CPU audio filtering and VAD configuration."""
+
+    noise_suppression: bool = True
+    vad: VadConfig = Field(default_factory=VadConfig)
+
+
 class AppConfig(BaseModel):
     """Top-level configuration loaded from models.yaml."""
 
@@ -71,6 +86,7 @@ class AppConfig(BaseModel):
     tts: TtsConfig
     llm: LlmConfig
     memory: MemoryConfig
+    audio: AudioConfig = Field(default_factory=AudioConfig)
 
     def get_voice(self, voice_id: str) -> VoiceProfile:
         """Return the matching VoiceProfile or raise ValueError if unknown."""
