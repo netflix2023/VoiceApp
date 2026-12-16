@@ -1,5 +1,6 @@
 package com.voice.shell.service
 
+import com.voice.shell.audio.AudioInputPreference
 import com.voice.shell.audio.AudioInputRoute
 import com.voice.shell.wake.ShellMode
 import com.voice.shell.wake.VoicePhase
@@ -10,8 +11,11 @@ data class ShellState(
     val mode: ShellMode = ShellMode.IDLE_WAKE,
     val phase: VoicePhase = VoicePhase.IDLE,
     val activeInput: AudioInputRoute = AudioInputRoute(),
+    val inputPreference: AudioInputPreference = AudioInputPreference.AUTO,
     val isCapturing: Boolean = false,
     val isMediaDucked: Boolean = false,
+    val isLoopbackActive: Boolean = false,
+    val loopbackOnWake: Boolean = true,
     val vadLevel: Float = 0f,
     val lastError: String? = null,
 )
@@ -27,6 +31,10 @@ interface VoiceServiceController {
     suspend fun stopSession()
     suspend fun setMode(mode: ShellMode)
     suspend fun setPushToTalk(active: Boolean)
+    fun setPreferredInput(preference: AudioInputPreference)
+    fun setLoopbackOnWake(enabled: Boolean)
+    fun triggerManualWake()
+    suspend fun runEchoLoopback(durationMs: Long = 3_000L): Result<Unit>
     fun triggerBargeIn()
     fun release()
 }

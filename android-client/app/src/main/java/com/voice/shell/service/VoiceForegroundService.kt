@@ -24,6 +24,8 @@ import com.voice.shell.audio.AndroidAudioFeedbackDriver
 import com.voice.shell.audio.AudioCaptureDriver
 import com.voice.shell.audio.AudioCue
 import com.voice.shell.audio.AudioFeedbackDriver
+import com.voice.shell.audio.AudioInputPreference
+import com.voice.shell.audio.PcmAudioFormat
 import com.voice.shell.wake.ModeEvent
 import com.voice.shell.wake.ModeState
 import com.voice.shell.wake.ModeStateMachine
@@ -32,18 +34,26 @@ import com.voice.shell.wake.VoicePhase
 import com.voice.shell.wake.WakeDetector
 import com.voice.shell.wake.WakeWordEngine
 import com.voice.shell.wake.calculateNormalizedRms
+import java.io.ByteArrayOutputStream
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 internal enum class HapticCue {
     LISTENING,
@@ -74,8 +84,12 @@ internal class VoiceSessionOrchestrator(
     private val released = AtomicBoolean(false)
 
     private val isMediaDucked = MutableStateFlow(false)
+    private val inputPreference = MutableStateFlow(AudioInputPreference.AUTO)
+    private val isLoopbackActive = MutableStateFlow(false)
+    private val loopbackOnWake = MutableStateFlow(true)
     private val vadLevel = MutableStateFlow(0f)
     private val lastError = MutableStateFlow<String?>(null)
+    private var loopbackJob: Job? = null
 
     private val _state = MutableStateFlow(buildSnapshot())
     override val state: StateFlow<ShellState> = _state.asStateFlow()
@@ -125,6 +139,7 @@ internal class VoiceSessionOrchestrator(
         }
 
         lastError.value = null
+        cancelLoopbackLocked()
         modeStateMachine.dispatch(ModeEvent.SetMode(mode))
         modeStateMachine.dispatch(ModeEvent.SessionStarted)
         return@withLock applyModeBehaviorLocked(mode)
@@ -139,6 +154,7 @@ internal class VoiceSessionOrchestrator(
     override suspend fun setMode(mode: ShellMode) {
         sessionMutex.withLock {
             if (released.get()) return@withLock
+            cancelLoopbackLocked()
             val wasActive = modeStateMachine.state.value.isActive
             modeStateMachine.dispatch(ModeEvent.SetMode(mode))
             if (!wasActive) {
@@ -152,6 +168,7 @@ internal class VoiceSessionOrchestrator(
     override suspend fun setPushToTalk(active: Boolean) {
         sessionMutex.withLock {
             if (released.get() || !modeStateMachine.state.value.isActive) return@withLock
+            cancelLoopbackLocked()
             if (active) {
                 wakeDetector.stopListening()
                 feedbackDriver.stopPlayback()
@@ -173,10 +190,85 @@ internal class VoiceSessionOrchestrator(
         }
     }
 
+    override fun setPreferredInput(preference: AudioInputPreference) {
+        inputPreference.value = preference
+        captureDriver.setPreferredInput(preference)
+        publishState()
+    }
+
+    override fun setLoopbackOnWake(enabled: Boolean) {
+        loopbackOnWake.value = enabled
+        publishState()
+    }
+
+    override fun triggerManualWake() {
+        if (released.get()) return
+        scope.launch {
+            handleWakeDetected()
+        }
+    }
+
+    override suspend fun runEchoLoopback(durationMs: Long): Result<Unit> {
+        val jobToAwait = sessionMutex.withLock {
+            if (released.get()) {
+                return@withLock null to Result.failure<Unit>(
+                    IllegalStateException("VoiceServiceController has been released"),
+                )
+            }
+            if (isLoopbackActive.value) {
+                return@withLock loopbackJob to Result.success(Unit)
+            }
+
+            val wasSessionActive = modeStateMachine.state.value.isActive
+            val startedCaptureLocally = !captureDriver.isCapturing.value
+            if (startedCaptureLocally) {
+                val captureResult = captureDriver.startCapture()
+                if (captureResult.isFailure) {
+                    return@withLock null to handleCaptureFailureLocked(captureResult.exceptionOrNull())
+                }
+            }
+
+            wakeDetector.stopListening()
+            feedbackDriver.stopPlayback()
+            if (wasSessionActive) {
+                modeStateMachine.dispatch(ModeEvent.PhaseChanged(VoicePhase.LISTENING))
+            }
+            if (modeStateMachine.state.value.mode != ShellMode.SILENT) {
+                isMediaDucked.value = feedbackDriver.duckMedia()
+                feedbackDriver.playCue(AudioCue.LISTENING)
+                hapticFeedback.trigger(HapticCue.LISTENING)
+            }
+            isLoopbackActive.value = true
+            publishState()
+
+            val job = scope.launch {
+                executeLoopback(
+                    durationMs = durationMs.coerceAtLeast(200L),
+                    startedCaptureLocally = startedCaptureLocally,
+                    wasSessionActive = wasSessionActive,
+                )
+            }
+            loopbackJob = job
+            job to Result.success(Unit)
+        }
+
+        val (job, initResult) = jobToAwait
+        if (initResult.isFailure) return initResult
+        job?.join()
+        return Result.success(Unit)
+    }
+
     override fun triggerBargeIn() {
         feedbackDriver.stopPlayback()
+        loopbackJob?.cancel()
+        loopbackJob = null
+        isLoopbackActive.value = false
+
         val before = modeStateMachine.state.value
-        if (!before.isActive || before.mode == ShellMode.SILENT) return
+        if (!before.isActive || before.mode == ShellMode.SILENT) {
+            publishState()
+            return
+        }
 
         val after = modeStateMachine.dispatch(ModeEvent.BargeIn)
         if (after.phase == VoicePhase.LISTENING && before.phase != VoicePhase.LISTENING) {
@@ -243,11 +335,14 @@ internal class VoiceSessionOrchestrator(
 
     override fun release() {
         if (released.getAndSet(true)) return
+        loopbackJob?.cancel()
+        loopbackJob = null
         scope.cancel()
         wakeDetector.release()
         feedbackDriver.release()
         captureDriver.release()
         isMediaDucked.value = false
+        isLoopbackActive.value = false
         vadLevel.value = 0f
         modeStateMachine.reset()
         publishState()
@@ -315,8 +410,94 @@ internal class VoiceSessionOrchestrator(
             isMediaDucked.value = feedbackDriver.duckMedia()
             feedbackDriver.playCue(AudioCue.LISTENING)
             hapticFeedback.trigger(HapticCue.LISTENING)
+
+            if (loopbackOnWake.value && !isLoopbackActive.value) {
+                isLoopbackActive.value = true
+                loopbackJob = scope.launch {
+                    executeLoopback(
+                        durationMs = 3_000L,
+                        startedCaptureLocally = false,
+                        wasSessionActive = true,
+                    )
+                }
+            }
             publishState()
         }
+    }
+
+    private suspend fun executeLoopback(
+        durationMs: Long,
+        startedCaptureLocally: Boolean,
+        wasSessionActive: Boolean,
+    ) {
+        val buffer = ByteArrayOutputStream()
+        val maxBytes = ((PcmAudioFormat.SAMPLE_RATE_HZ * PcmAudioFormat.BYTES_PER_SAMPLE * durationMs) / 1000L)
+            .toInt()
+            .coerceAtLeast(PcmAudioFormat.FRAME_BYTES)
+
+        try {
+            withTimeoutOrNull(durationMs) {
+                coroutineScope {
+                    val collectJob = launch {
+                        captureDriver.pcmFrames.collect { frame ->
+                            buffer.write(frame)
+                            if (buffer.size() >= maxBytes) {
+                                this@launch.cancel()
+                            }
+                        }
+                    }
+                    collectJob.join()
+                }
+            }
+
+            val recorded = buffer.toByteArray()
+            if (recorded.isNotEmpty() && !released.get()) {
+                val mode = modeStateMachine.state.value.mode
+                if (mode != ShellMode.SILENT) {
+                    feedbackDriver.playCue(AudioCue.DONE)
+                }
+                if (wasSessionActive) {
+                    modeStateMachine.dispatch(ModeEvent.PhaseChanged(VoicePhase.SPEAKING))
+                    publishState()
+                }
+                if (mode != ShellMode.SILENT) {
+                    feedbackDriver.playPcm(recorded)
+                }
+            }
+
+            isLoopbackActive.value = false
+            loopbackJob = null
+            if (wasSessionActive) {
+                notifyTurnCompleted()
+            } else {
+                feedbackDriver.restoreMedia()
+                isMediaDucked.value = false
+                publishState()
+            }
+            if (startedCaptureLocally) {
+                captureDriver.stopCapture()
+                vadLevel.value = 0f
+                publishState()
+            }
+        } catch (ce: CancellationException) {
+            withContext(NonCancellable) {
+                isLoopbackActive.value = false
+                loopbackJob = null
+                if (startedCaptureLocally) {
+                    captureDriver.stopCapture()
+                    vadLevel.value = 0f
+                }
+                publishState()
+            }
+            throw ce
+        }
+    }
+
+    private suspend fun cancelLoopbackLocked() {
+        val job = loopbackJob
+        loopbackJob = null
+        isLoopbackActive.value = false
+        job?.cancelAndJoin()
     }
 
     private fun handleCaptureFailureLocked(error: Throwable?): Result<Unit> {
@@ -336,6 +517,7 @@ internal class VoiceSessionOrchestrator(
     }
 
     private suspend fun stopSessionLocked() {
+        cancelLoopbackLocked()
         wakeDetector.stopListening()
         feedbackDriver.stopPlayback()
         feedbackDriver.restoreMedia()
@@ -352,8 +534,11 @@ internal class VoiceSessionOrchestrator(
             mode = modeState.mode,
             phase = modeState.phase,
             activeInput = captureDriver.activeInput.value,
+            inputPreference = inputPreference.value,
             isCapturing = captureDriver.isCapturing.value,
             isMediaDucked = isMediaDucked.value,
+            isLoopbackActive = isLoopbackActive.value,
+            loopbackOnWake = loopbackOnWake.value,
             vadLevel = vadLevel.value,
             lastError = lastError.value,
         )

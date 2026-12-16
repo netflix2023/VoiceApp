@@ -13,6 +13,9 @@ import com.voice.shell.wake.VoicePhase
 import com.voice.shell.wake.WakeDetector
 import kotlin.math.PI
 import kotlin.math.sin
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -20,6 +23,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -28,6 +32,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class VoiceServiceControllerTest {
 
     @Test
@@ -262,6 +267,160 @@ class VoiceServiceControllerTest {
         assertEquals(1, workingWake.releaseCalls)
     }
 
+    @Test
+    fun runEchoLoopbackRecordsFramesPlaysDoneAndSpeakingPcmThenRestoresIdleWake() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val capture = FakeAudioCaptureDriver()
+        val feedback = FakeAudioFeedbackDriver()
+        val wake = FakeWakeDetector()
+        val haptics = RecordingHaptics()
+        val controller = VoiceSessionOrchestrator(
+            captureDriver = capture,
+            feedbackDriver = feedback,
+            wakeDetector = wake,
+            modeStateMachine = ModeStateMachine(),
+            hapticFeedback = haptics,
+            dispatcher = dispatcher,
+        )
+
+        controller.setLoopbackOnWake(false)
+        assertTrue(controller.startSession(ShellMode.IDLE_WAKE).isSuccess)
+        testScheduler.runCurrent()
+
+        val loopbackDeferred = async(dispatcher) { controller.runEchoLoopback(3_000L) }
+        testScheduler.runCurrent()
+
+        assertTrue(controller.state.value.isLoopbackActive)
+        assertEquals(VoicePhase.LISTENING, controller.state.value.phase)
+        assertTrue(controller.state.value.isMediaDucked)
+        assertFalse(wake.isListening.value)
+
+        val frame1 = generateSineFrame(amplitude = 8_000, frequencyHz = 440.0)
+        val frame2 = generateSineFrame(amplitude = 6_000, frequencyHz = 880.0)
+        capture.emitFrame(frame1)
+        capture.emitFrame(frame2)
+        testScheduler.advanceTimeBy(3_001L)
+        testScheduler.runCurrent()
+
+        assertTrue(loopbackDeferred.await().isSuccess)
+        assertFalse(controller.state.value.isLoopbackActive)
+        assertEquals(VoicePhase.IDLE, controller.state.value.phase)
+        assertFalse(controller.state.value.isMediaDucked)
+        assertTrue(wake.isListening.value)
+        assertEquals(listOf(AudioCue.LISTENING, AudioCue.DONE), feedback.playedCues)
+        assertEquals(1, feedback.playedPcmChunks.size)
+        assertEquals(frame1.size + frame2.size, feedback.playedPcmChunks[0].size)
+
+        controller.release()
+    }
+
+    @Test
+    fun wakeDetectedWithLoopbackOnWakeEnabledRunsLockedScreenLoopbackFlow() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val capture = FakeAudioCaptureDriver()
+        val feedback = FakeAudioFeedbackDriver()
+        val wake = FakeWakeDetector()
+        val haptics = RecordingHaptics()
+        val controller = VoiceSessionOrchestrator(
+            captureDriver = capture,
+            feedbackDriver = feedback,
+            wakeDetector = wake,
+            modeStateMachine = ModeStateMachine(),
+            hapticFeedback = haptics,
+            dispatcher = dispatcher,
+        )
+
+        assertTrue(controller.state.value.loopbackOnWake)
+        assertTrue(controller.startSession(ShellMode.IDLE_WAKE).isSuccess)
+        testScheduler.runCurrent()
+
+        controller.triggerManualWake()
+        testScheduler.runCurrent()
+
+        assertTrue(controller.state.value.isLoopbackActive)
+        assertEquals(VoicePhase.LISTENING, controller.state.value.phase)
+        assertEquals(listOf(AudioCue.LISTENING), feedback.playedCues)
+        assertEquals(listOf(HapticCue.LISTENING), haptics.triggered)
+
+        val frame = generateSineFrame(amplitude = 9_000)
+        capture.emitFrame(frame)
+        testScheduler.advanceTimeBy(3_001L)
+        testScheduler.runCurrent()
+
+        assertFalse(controller.state.value.isLoopbackActive)
+        assertEquals(VoicePhase.IDLE, controller.state.value.phase)
+        assertFalse(controller.state.value.isMediaDucked)
+        assertTrue(wake.isListening.value)
+        assertEquals(listOf(AudioCue.LISTENING, AudioCue.DONE), feedback.playedCues)
+        assertEquals(1, feedback.playedPcmChunks.size)
+
+        controller.release()
+    }
+
+    @Test
+    fun triggerBargeInCancelsActiveLoopbackPlaybackAndKeepsListeningPhase() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val capture = FakeAudioCaptureDriver()
+        val feedback = FakeAudioFeedbackDriver(suspendPcm = true)
+        val wake = FakeWakeDetector()
+        val haptics = RecordingHaptics()
+        val controller = VoiceSessionOrchestrator(
+            captureDriver = capture,
+            feedbackDriver = feedback,
+            wakeDetector = wake,
+            modeStateMachine = ModeStateMachine(),
+            hapticFeedback = haptics,
+            dispatcher = dispatcher,
+        )
+
+        controller.setLoopbackOnWake(false)
+        assertTrue(controller.startSession(ShellMode.IDLE_WAKE).isSuccess)
+        testScheduler.runCurrent()
+
+        val loopbackJob = launch(dispatcher) { controller.runEchoLoopback(3_000L) }
+        testScheduler.runCurrent()
+
+        capture.emitFrame(generateSineFrame(amplitude = 7_500))
+        testScheduler.advanceTimeBy(3_001L)
+        testScheduler.runCurrent()
+
+        // Playback is now suspended inside SPEAKING phase.
+        assertEquals(VoicePhase.SPEAKING, controller.state.value.phase)
+        assertTrue(controller.state.value.isLoopbackActive)
+        val stopCallsBeforeBargeIn = feedback.stopPlaybackCalls
+
+        controller.triggerBargeIn()
+        testScheduler.runCurrent()
+        loopbackJob.join()
+
+        assertEquals(stopCallsBeforeBargeIn + 1, feedback.stopPlaybackCalls)
+        assertFalse(controller.state.value.isLoopbackActive)
+        assertEquals(VoicePhase.LISTENING, controller.state.value.phase)
+        assertTrue(controller.state.value.isMediaDucked)
+
+        controller.release()
+    }
+
+    @Test
+    fun setPreferredInputUpdatesStateAndDelegatesToCaptureDriver() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val capture = FakeAudioCaptureDriver()
+        val controller = VoiceSessionOrchestrator(
+            captureDriver = capture,
+            feedbackDriver = FakeAudioFeedbackDriver(),
+            wakeDetector = FakeWakeDetector(),
+            modeStateMachine = ModeStateMachine(),
+            hapticFeedback = RecordingHaptics(),
+            dispatcher = dispatcher,
+        )
+
+        controller.setPreferredInput(AudioInputPreference.BLUETOOTH_ONLY)
+        assertEquals(AudioInputPreference.BLUETOOTH_ONLY, controller.state.value.inputPreference)
+        assertEquals(AudioInputPreference.BLUETOOTH_ONLY, capture.lastPreferredInput)
+
+        controller.release()
+    }
+
     private fun generateSineFrame(amplitude: Int, frequencyHz: Double = 440.0): ByteArray {
         val bytes = ByteArray(PcmAudioFormat.FRAME_BYTES)
         for (i in 0 until PcmAudioFormat.FRAME_SAMPLES) {
@@ -289,6 +448,8 @@ class VoiceServiceControllerTest {
 
         var releaseCalls = 0
             private set
+        var lastPreferredInput: AudioInputPreference? = null
+            private set
 
         override suspend fun startCapture(): Result<Unit> {
             startFailure?.let { return Result.failure(it) }
@@ -300,7 +461,9 @@ class VoiceServiceControllerTest {
             _isCapturing.value = false
         }
 
-        override fun setPreferredInput(preference: AudioInputPreference) = Unit
+        override fun setPreferredInput(preference: AudioInputPreference) {
+            lastPreferredInput = preference
+        }
 
         override fun release() {
             releaseCalls += 1
@@ -312,13 +475,17 @@ class VoiceServiceControllerTest {
         }
     }
 
-    private class FakeAudioFeedbackDriver : AudioFeedbackDriver {
+    private class FakeAudioFeedbackDriver(
+        private val suspendPcm: Boolean = false,
+    ) : AudioFeedbackDriver {
         val playedCues = mutableListOf<AudioCue>()
+        val playedPcmChunks = mutableListOf<ByteArray>()
         var stopPlaybackCalls = 0
             private set
         var releaseCalls = 0
             private set
         private var ducked = false
+        private var playbackGate: CompletableDeferred<Unit>? = null
 
         override fun playCue(cue: AudioCue) {
             playedCues += cue
@@ -333,15 +500,25 @@ class VoiceServiceControllerTest {
             ducked = false
         }
 
-        override suspend fun playPcm(pcm: ByteArray) = Unit
+        override suspend fun playPcm(pcm: ByteArray) {
+            if (suspendPcm) {
+                val gate = CompletableDeferred<Unit>().also { playbackGate = it }
+                gate.await()
+            }
+            playedPcmChunks += pcm
+        }
 
         override fun stopPlayback() {
             stopPlaybackCalls += 1
+            playbackGate?.complete(Unit)
+            playbackGate = null
         }
 
         override fun release() {
             releaseCalls += 1
             ducked = false
+            playbackGate?.complete(Unit)
+            playbackGate = null
         }
     }
 

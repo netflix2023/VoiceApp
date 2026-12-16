@@ -94,3 +94,21 @@ _Record every non-trivial choice, why it was made, and how to reverse it later._
 - **Choice:** Register `VoiceForegroundService` (`foregroundServiceType="microphone"`), add `android.permission.VIBRATE`, expose **Stop** and **Silent/Wake** notification actions, and trigger `VibrationEffect` haptics on `LISTENING`, `CONFIRM_NEEDED`, and `ERROR` (suppressing `LISTENING` in `SILENT` mode while keeping `CONFIRM_NEEDED` and `ERROR` haptics active).
 - **Why:** Required for Android 14–16 background mic survival, quick lock-screen control, and non-audible safety alerts in Silent Mode.
 - **Reversible:** Yes — encapsulated inside `VoiceForegroundService`.
+
+---
+
+## DEC-011: Service-Owned 3-Second Echo Loopback & Single-Screen Diagnostic UI
+- **Date:** 2026-12-16
+- **Status:** Accepted
+- **Choice:** Host `runEchoLoopback`, `setLoopbackOnWake` (default `true` in Phase 1), `triggerManualWake`, and `setPreferredInput` inside `VoiceServiceController` / `VoiceSessionOrchestrator`, and keep the Compose diagnostic UI in `MainActivity.kt` with zero extra ViewModel/navigation files.
+- **Why:** Keeping loopback inside `VoiceForegroundService` lets the Galaxy S25 run wake -> duck -> chime -> 3s capture -> playback -> barge-in while the screen is locked without competing `AudioRecord` sessions, and keeps UI minimal.
+- **Reversible:** Yes — set `loopbackOnWake` default to `false` once Phase 2 `network/` WebSocket streaming is wired.
+
+---
+
+## DEC-012: Per-Branch Task Files Under `todos/<branch>.md`
+- **Date:** 2026-12-16
+- **Status:** Accepted
+- **Choice:** Keep root `todo.md` as a high-level master phase/branch index and store each feature branch's detailed tasks in `todos/<branch-with-hyphens>.md` (starting with `todos/feat-phase1-audio-shell.md`).
+- **Why:** Prevents confusing tasks across branches and avoids `todo.md` merge conflicts when multiple feature branches advance in parallel.
+- **Reversible:** Yes — consolidate back into `todo.md` anytime if desired.

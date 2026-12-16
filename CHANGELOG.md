@@ -21,3 +21,8 @@
   - Defined `VoiceServiceController` + `ShellState` and implemented `VoiceForegroundService` (`microphone` foreground service, ongoing notification with **Stop** and **Silent/Wake** actions, `VibrationEffect` haptics, and `VoiceSessionOrchestrator` wiring audio/wake/haptics across lock-screen `IDLE_WAKE`) (`DEC-010`).
   - Added `android.permission.VIBRATE` and registered `.service.VoiceForegroundService` in `AndroidManifest.xml`, plus notification labels in `strings.xml`.
   - Added `WakeAndModeTests.kt` (5 tests) and `VoiceServiceControllerTest.kt` (5 tests); verified all 28 JVM unit tests pass via `./gradlew testDebugUnitTest --no-daemon`.
+- **Task 4 (Subtask 4.1 + Debug APK Build) — Diagnostic UI & Per-Branch Todo Setup:**
+  - Added service-owned 3s echo loopback (`runEchoLoopback`, `setLoopbackOnWake` defaulting `true`, `triggerManualWake`, `setPreferredInput`) to `VoiceServiceController` and `VoiceForegroundService` (`DEC-011`).
+  - Implemented minimal single-screen Material 3 Compose diagnostic UI in `MainActivity.kt` (permission requests, live `ShellState`, mic route preference, mode switcher, Hold-to-Talk, Manual Wake, Barge-In, and 3s Echo Loopback controls).
+  - Split task tracking into root `todo.md` (master phase/branch index) and per-branch `todos/feat-phase1-audio-shell.md` (`DEC-012`, updated `AGENTS.md`).
+  - Added 4 loopback/barge-in/route tests in `VoiceServiceControllerTest.kt` (9/9) and verified all 32 JVM unit tests pass plus `app-debug.apk` built cleanly via `./gradlew testDebugUnitTest assembleDebug --no-daemon`.
