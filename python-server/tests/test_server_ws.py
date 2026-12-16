@@ -104,3 +104,4 @@ def test_ws_voice_barge_in_emits_clear_audio() -> None:
         assert state_evt["payload"]["state"] == SessionState.LISTENING
         assert cue_evt["type"] == ServerEventType.PLAY_CUE
         assert cue_evt["payload"]["cue"] == AudioCue.LISTENING
+

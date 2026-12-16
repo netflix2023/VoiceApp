@@ -1,0 +1,213 @@
+import asyncio
+from pathlib import Path
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+from fastapi.testclient import TestClient
+from pipecat.frames.frames import (
+    BotStartedSpeakingFrame,
+    BotStoppedSpeakingFrame,
+    Frame,
+    InterruptionFrame,
+    OutputAudioRawFrame,
+    OutputTransportMessageUrgentFrame,
+    TTSUpdateSettingsFrame,
+    UserStartedSpeakingFrame,
+)
+from pipecat.pipeline.task import PipelineTask
+from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
+from starlette.websockets import WebSocketDisconnect
+
+from config.loader import AppConfig, load_config
+from voice.pipeline import (
+    SessionBridgeProcessor,
+    VoiceAppFrameSerializer,
+    VoicePipelineFactory,
+)
+from voice.protocol import (
+    FRAME_BYTES,
+    SAMPLE_RATE,
+    AudioCue,
+    OperatingMode,
+    ServerEventType,
+    SessionState,
+)
+from voice.server import create_app
+from voice.session import VoiceSessionManager
+
+CONFIG_PATH = Path(__file__).resolve().parent.parent / "config" / "models.yaml"
+
+
+class PassthroughProcessor(FrameProcessor):
+    """Minimal dummy FrameProcessor for offline pipeline tests."""
+
+    async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
+        await super().process_frame(frame, direction)
+        await self.push_frame(frame, direction)
+
+
+@pytest.fixture
+def app_config() -> AppConfig:
+    return load_config(CONFIG_PATH)
+
+
+def test_models_yaml_has_sonic_3_6_and_approved_voices(app_config: AppConfig) -> None:
+    assert app_config.tts.model == "sonic-3.6"
+    assert app_config.get_voice("assistant").name == "Skylar"
+    assert (
+        app_config.get_voice("assistant").provider_voice_id
+        == "db6b0ed5-d5d3-463d-ae85-518a07d3c2b4"
+    )
+    assert app_config.get_voice("coach").name == "Daniel"
+    assert (
+        app_config.get_voice("coach").provider_voice_id
+        == "47c38ca4-5f35-497b-b1a3-415245fb35e1"
+    )
+    assert app_config.get_voice("concise_ops").name == "Archie"
+    assert (
+        app_config.get_voice("concise_ops").provider_voice_id
+        == "ef191366-f52f-447a-a398-ed8c0f2943a1"
+    )
+
+
+def test_build_task_with_mocked_processors(app_config: AppConfig) -> None:
+    mock_ws = MagicMock()
+    session = VoiceSessionManager(app_config)
+
+    factory = VoicePipelineFactory(
+        config=app_config,
+        stt_factory=lambda _cfg: PassthroughProcessor(),
+        llm_factory=lambda _cfg: PassthroughProcessor(),
+        tts_factory=lambda _cfg, _voice: PassthroughProcessor(),
+    )
+    task = factory.build_task(mock_ws, session)
+
+    assert isinstance(task, PipelineTask)
+    assert factory.allow_interruptions is True
+
+
+@pytest.mark.asyncio
+async def test_switch_voice_pushes_tts_update_frame(app_config: AppConfig) -> None:
+    mock_ws = MagicMock()
+    session = VoiceSessionManager(app_config)
+
+    factory = VoicePipelineFactory(
+        config=app_config,
+        stt_factory=lambda _cfg: PassthroughProcessor(),
+        llm_factory=lambda _cfg: PassthroughProcessor(),
+        tts_factory=lambda _cfg, _voice: PassthroughProcessor(),
+    )
+    task = factory.build_task(mock_ws, session)
+    task.queue_frame = AsyncMock()
+
+    await factory.switch_voice("coach")
+
+    assert session.voice_id == "coach"
+    task.queue_frame.assert_awaited_once()
+    pushed_frame = task.queue_frame.call_args.args[0]
+    assert isinstance(pushed_frame, TTSUpdateSettingsFrame)
+    assert pushed_frame.settings["voice"] == "47c38ca4-5f35-497b-b1a3-415245fb35e1"
+
+    with pytest.raises(ValueError, match="Unknown voice profile"):
+        await factory.switch_voice("does_not_exist")
+
+
+@pytest.mark.asyncio
+async def test_session_bridge_emits_clear_audio_on_barge_in_and_done_cue(
+    app_config: AppConfig,
+) -> None:
+    session = VoiceSessionManager(app_config)
+    session.mode = OperatingMode.CONVERSATION
+    session.state = SessionState.LISTENING
+
+    emitted: list[dict[str, Any]] = []
+    bridge = SessionBridgeProcessor(session=session)
+
+    async def capture_push(
+        frame: Frame, direction: FrameDirection = FrameDirection.DOWNSTREAM
+    ) -> None:
+        if isinstance(frame, OutputTransportMessageUrgentFrame) and isinstance(
+            frame.message, dict
+        ):
+            emitted.append(frame.message)
+
+    bridge.push_frame = capture_push  # type: ignore[method-assign]
+
+    # Bot starts speaking -> THINKING -> SPEAKING
+    await bridge.process_frame(BotStartedSpeakingFrame(), FrameDirection.DOWNSTREAM)
+    assert session.state == SessionState.SPEAKING
+    assert emitted[-1]["type"] == ServerEventType.STATE_CHANGED
+    assert emitted[-1]["payload"]["state"] == SessionState.SPEAKING
+
+    # Barge-in via UserStartedSpeakingFrame while SPEAKING -> CLEAR_AUDIO + LISTENING
+    emitted.clear()
+    await bridge.process_frame(UserStartedSpeakingFrame(), FrameDirection.DOWNSTREAM)
+    assert session.state == SessionState.LISTENING
+    event_types = [evt["type"] for evt in emitted]
+    assert event_types == [
+        ServerEventType.CLEAR_AUDIO,
+        ServerEventType.STATE_CHANGED,
+        ServerEventType.PLAY_CUE,
+    ]
+    assert emitted[2]["payload"]["cue"] == AudioCue.LISTENING
+
+    # Bot speaks again then stops normally -> DONE cue
+    await bridge.process_frame(BotStartedSpeakingFrame(), FrameDirection.DOWNSTREAM)
+    emitted.clear()
+    await bridge.process_frame(BotStoppedSpeakingFrame(), FrameDirection.DOWNSTREAM)
+    assert session.state == SessionState.LISTENING
+    assert [evt["type"] for evt in emitted] == [
+        ServerEventType.STATE_CHANGED,
+        ServerEventType.PLAY_CUE,
+    ]
+    assert emitted[1]["payload"]["cue"] == AudioCue.DONE
+
+
+@pytest.mark.asyncio
+async def test_serializer_round_trip_raw_pcm_and_json_events(
+    app_config: AppConfig,
+) -> None:
+    session = VoiceSessionManager(app_config)
+    session.state = SessionState.LISTENING
+    serializer = VoiceAppFrameSerializer(session=session)
+
+    pcm_in = b"\x02\x00" * (FRAME_BYTES // 2)
+    frame = await serializer.deserialize(pcm_in)
+    assert frame is not None
+    assert frame.audio == pcm_in
+    assert frame.sample_rate == SAMPLE_RATE
+
+    out_bytes = await serializer.serialize(
+        OutputAudioRawFrame(audio=pcm_in, sample_rate=SAMPLE_RATE, num_channels=1)
+    )
+    assert out_bytes == pcm_in
+
+    out_json = await serializer.serialize(
+        OutputTransportMessageUrgentFrame(
+            message={"type": "CLEAR_AUDIO", "id": None, "payload": {}}
+        )
+    )
+    assert isinstance(out_json, str)
+    assert '"CLEAR_AUDIO"' in out_json
+
+
+def test_ws_closes_after_more_than_10_consecutive_malformed_frames(
+    app_config: AppConfig,
+) -> None:
+    app = create_app(app_config)
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/voice") as ws:
+        # First 10 malformed frames return ERROR without disconnecting
+        for _ in range(10):
+            ws.send_text("{malformed")
+            err = ws.receive_json()
+            assert err["type"] == ServerEventType.ERROR
+
+        # 11th consecutive malformed frame emits final ERROR then closes the WebSocket
+        ws.send_text("{malformed")
+        err = ws.receive_json()
+        assert err["type"] == ServerEventType.ERROR
+        with pytest.raises(WebSocketDisconnect):
+            ws.receive_json()

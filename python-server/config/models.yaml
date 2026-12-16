@@ -7,24 +7,24 @@ stt:
 
 tts:
   provider: cartesia
-  model: sonic-2
+  model: sonic-3.6
   api_key_env: CARTESIA_API_KEY
   default_voice: assistant
   voices:
     assistant:
       id: assistant
-      name: Assistant (Balanced)
-      provider_voice_id: a0e99841-438c-4a64-b679-ae501e7d6091
+      name: Skylar
+      provider_voice_id: db6b0ed5-d5d3-463d-ae85-518a07d3c2b4
       description: Crisp, neutral conversational assistant voice
     coach:
       id: coach
-      name: Calm Coach
-      provider_voice_id: 79a125e8-cd45-4c13-8a67-188112f4dd22
+      name: Daniel
+      provider_voice_id: 47c38ca4-5f35-497b-b1a3-415245fb35e1
       description: Warm, steady pacing for brainstorming and review
     concise_ops:
       id: concise_ops
-      name: Concise Ops
-      provider_voice_id: 694f9389-aac1-45b6-b726-9d9369183238
+      name: Archie
+      provider_voice_id: ef191366-f52f-447a-a398-ed8c0f2943a1
       description: Brisk, direct voice for hands-free command execution
 
 llm:
@@ -42,3 +42,4 @@ memory:
   embed_model: llama-text-embed-v2
   api_key_env: PINECONE_API_KEY
   top_k: 5
+

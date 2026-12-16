@@ -89,3 +89,4 @@ def load_config(path: Path) -> AppConfig:
     if not isinstance(raw, dict):
         raise ValueError(f"Invalid config YAML root in {path}")
     return AppConfig.model_validate(raw)
+

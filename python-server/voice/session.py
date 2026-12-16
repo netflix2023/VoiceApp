@@ -187,3 +187,4 @@ class VoiceSessionManager:
             return OperatingMode(raw_mode)
         except ValueError as exc:
             raise ValueError(f"Invalid operating mode: {raw_mode!r}") from exc
+

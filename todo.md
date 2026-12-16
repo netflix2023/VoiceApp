@@ -41,15 +41,15 @@
 - [x] **1.4** Implement `voice/protocol.py` (16 kHz / 32 ms / 1,024-byte constants + Pydantic event models) and `voice/session.py` (`VoiceSessionManager` state machine).
 - [x] **1.5** Implement `voice/server.py` (`/health` + `/ws/voice` skeleton handling JSON control events and validating 1,024-byte PCM frames).
 - [x] **1.6** Write & pass unit + FastAPI WebSocket tests (`tests/test_config.py`, `tests/test_session.py`, `tests/test_server_ws.py`) covering valid/malformed JSON, oversized/empty PCM frames, and barge-in `CLEAR_AUDIO` emission.
-- [/] **Break Checkpoint 1:** Stop, update `todo.md` / `CHANGELOG.md` / `DECISIONS.md`, commit locally, and present test results to Neftali before starting Task 2.
+- [x] **Break Checkpoint 1:** Stop, update `todo.md` / `CHANGELOG.md` / `DECISIONS.md`, commit locally, and present test results to Neftali before starting Task 2.
 
 ### Task 2: Pipecat Voice Loop & Local WAV Loopback Harness
-- [ ] **2.1** Add `pipecat-ai` (with Silero VAD, Deepgram, Cartesia, OpenAI extras) to `pyproject.toml` and local `.venv`.
-- [ ] **2.2** Implement `voice/pipeline.py` (`VoicePipelineFactory`) with `allow_interruptions=True`, `CLEAR_AUDIO` barge-in flush, and runtime `SET_VOICE` switching.
-- [ ] **2.3** Wire `VoicePipelineFactory` into `voice/server.py` `/ws/voice`.
-- [ ] **2.4** Implement `tests/loopback_cli.py` (deterministic 16 kHz / 32 ms `.wav` fixture streamer, synthetic barge-in injector, TTS PCM recorder to `.tmp/`).
-- [ ] **2.5** Verify end-to-end local loop (WAV -> STT -> LLM -> TTS -> `.tmp/out.wav`) and mid-sentence barge-in cutoff.
-- [ ] **Break Checkpoint 2:** Stop, update logs, commit locally, and review audio loopback & barge-in results with Neftali.
+- [x] **2.1** Add `pipecat-ai` (with Silero VAD, Deepgram, Cartesia, OpenAI extras) to `pyproject.toml` and local `.venv`.
+- [x] **2.2** Implement `voice/pipeline.py` (`VoicePipelineFactory`) with `allow_interruptions=True`, `CLEAR_AUDIO` barge-in flush, and runtime `SET_VOICE` switching.
+- [x] **2.3** Wire `VoicePipelineFactory` into `voice/server.py` `/ws/voice`.
+- [x] **2.4** Implement `tests/loopback_cli.py` (deterministic 16 kHz / 32 ms `.wav` fixture streamer, synthetic barge-in injector, TTS PCM recorder to `.tmp/`).
+- [x] **2.5** Verify end-to-end local loop (WAV -> STT -> LLM -> TTS -> `.tmp/out.wav`) and mid-sentence barge-in cutoff.
+- [/] **Break Checkpoint 2:** Stop, update logs, commit locally, and review audio loopback & barge-in results with Neftali.
 
 ### Task 3: 3-Tier Memory (RAM + SQLite + Pinecone Integrated Inference)
 - [ ] **3.1** Implement `agent/memory.py` (`HybridMemoryStore`) with local SQLite (`sessions`, `turns`) and Pinecone integrated inference (`upsert` on session close summary + explicit `save_fact`).

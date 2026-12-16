@@ -16,6 +16,7 @@ class AudioCue(StrEnum):
 
     LISTENING = "listening"
     THINKING = "thinking"
+    DONE = "done"
     ERROR = "error"
     CONFIRM_NEEDED = "confirm_needed"
 
@@ -81,3 +82,4 @@ def validate_pcm_frame(frame: bytes) -> None:
         raise ValueError(
             f"Expected {FRAME_BYTES}-byte PCM frame (32 ms @ 16 kHz mono), got {len(frame)} bytes"
         )
+

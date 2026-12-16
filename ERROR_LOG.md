@@ -1,3 +1,8 @@
 # Error Log & Lessons Learned
 
 _Log build failures, FUSE/ADB quirks, audio focus bugs, and root-cause fixes here._
+
+## 2026-12-16 — Pipecat 1.18.0 API & Test Client Notes
+- **Pipecat `PipelineParams` / VAD Wiring:** `pipecat-ai==1.18.0` configures Silero VAD on `LLMUserAggregatorParams(vad_analyzer=SileroVADAnalyzer(...))` rather than `PipelineParams(allow_interruptions=...)` or `FastAPIWebsocketParams`.
+- **Pipecat Deprecations:** `PipelineTask` and `PipelineRunner.run(task)` emit deprecation warnings in 1.18.0 (in favor of `PipelineWorker` / `add_workers()`), kept for Task 2 `build_task(...) -> PipelineTask` contract compatibility.
+- **TestClient Asyncio Loop Scope:** Added `asyncio_default_fixture_loop_scope = "function"` in `pyproject.toml` to eliminate `pytest-asyncio` deprecation warnings.

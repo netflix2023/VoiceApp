@@ -164,3 +164,4 @@ def test_synthetic_pcm_and_invalid_transition_edge_cases(app_config: AppConfig) 
     for bad_frame in (b"", b"\x00" * 640, b"\x00" * 2048):
         with pytest.raises(ValueError, match="1024"):
             session.handle_audio_frame(bad_frame)
+

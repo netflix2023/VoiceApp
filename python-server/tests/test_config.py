@@ -81,3 +81,4 @@ memory:
 
     with pytest.raises(ValidationError):
         load_config(bad_yaml)
+

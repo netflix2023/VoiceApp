@@ -1,0 +1,354 @@
+import json
+import os
+from collections.abc import Awaitable, Callable
+from typing import Any
+
+from fastapi import WebSocket
+from pipecat.audio.vad.silero import SileroVADAnalyzer
+from pipecat.audio.vad.vad_analyzer import VADParams
+from pipecat.frames.frames import (
+    BotStartedSpeakingFrame,
+    BotStoppedSpeakingFrame,
+    EndFrame,
+    Frame,
+    InputAudioRawFrame,
+    InterruptionFrame,
+    OutputAudioRawFrame,
+    OutputTransportMessageFrame,
+    OutputTransportMessageUrgentFrame,
+    TTSUpdateSettingsFrame,
+    UserStartedSpeakingFrame,
+)
+from pipecat.pipeline.pipeline import Pipeline
+from pipecat.pipeline.task import PipelineParams, PipelineTask
+from pipecat.processors.aggregators.llm_context import LLMContext
+from pipecat.processors.aggregators.llm_response_universal import (
+    LLMContextAggregatorPair,
+    LLMUserAggregatorParams,
+)
+from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
+from pipecat.serializers.base_serializer import FrameSerializer
+from pipecat.services.cartesia.tts import CartesiaTTSService
+from pipecat.services.deepgram.stt import DeepgramSTTService, LiveOptions
+from pipecat.services.openai.llm import OpenAILLMService
+from pipecat.transports.websocket.fastapi import (
+    FastAPIWebsocketParams,
+    FastAPIWebsocketTransport,
+)
+from pydantic import ValidationError
+
+from config.loader import AppConfig
+from voice.protocol import (
+    CHANNELS,
+    FRAME_BYTES,
+    SAMPLE_RATE,
+    AudioCue,
+    ClientEvent,
+    ClientEventType,
+    ServerEvent,
+    ServerEventType,
+    SessionState,
+)
+from voice.session import VoiceSessionManager
+
+MAX_CONSECUTIVE_ERRORS = 10
+
+SttFactory = Callable[[AppConfig], FrameProcessor]
+LlmFactory = Callable[[AppConfig], FrameProcessor]
+TtsFactory = Callable[[AppConfig, str], FrameProcessor]
+EventEmitter = Callable[[list[ServerEvent]], Awaitable[None]]
+
+
+class VoiceAppFrameSerializer(FrameSerializer):
+    """Serializes raw 16 kHz PCM binary frames and JSON control events on /ws/voice."""
+
+    def __init__(
+        self,
+        session: VoiceSessionManager,
+        on_events: EventEmitter | None = None,
+        on_fatal_error: Callable[[], Awaitable[None]] | None = None,
+    ) -> None:
+        super().__init__(
+            FrameSerializer.InputParams(
+                audio_in_sample_rate=SAMPLE_RATE,
+                audio_out_sample_rate=SAMPLE_RATE,
+            )
+        )
+        self._session = session
+        self._on_events = on_events
+        self._on_fatal_error = on_fatal_error
+        self.consecutive_errors = 0
+
+    async def serialize(self, frame: Frame) -> str | bytes | None:
+        if self.should_ignore_frame(frame):
+            return None
+        if isinstance(frame, OutputAudioRawFrame):
+            return await self._resample_audio_out(frame)
+        if isinstance(
+            frame, (OutputTransportMessageFrame, OutputTransportMessageUrgentFrame)
+        ):
+            if isinstance(frame.message, dict):
+                return json.dumps(frame.message)
+            return str(frame.message)
+        return None
+
+    async def deserialize(self, data: str | bytes) -> Frame | None:
+        if isinstance(data, bytes):
+            try:
+                events = self._session.handle_audio_frame(data)
+                self.consecutive_errors = 0
+                if events and self._on_events is not None:
+                    await self._on_events(events)
+                return InputAudioRawFrame(
+                    audio=data, sample_rate=SAMPLE_RATE, num_channels=CHANNELS
+                )
+            except ValueError as exc:
+                await self._handle_error("INVALID_AUDIO_FRAME", str(exc))
+                return None
+
+        try:
+            payload = json.loads(data)
+            event = ClientEvent.model_validate(payload)
+            events = self._session.handle_client_event(event)
+            self.consecutive_errors = 0
+        except (json.JSONDecodeError, ValidationError, ValueError) as exc:
+            await self._handle_error("INVALID_EVENT", str(exc))
+            return None
+
+        if events and self._on_events is not None:
+            await self._on_events(events)
+
+        if event.type == ClientEventType.BARGE_IN:
+            return InterruptionFrame()
+        if event.type == ClientEventType.SET_VOICE:
+            profile = self._session.config.get_voice(self._session.voice_id)
+            return TTSUpdateSettingsFrame(
+                settings={"voice": profile.provider_voice_id}
+            )
+        if event.type == ClientEventType.SESSION_END:
+            return EndFrame()
+        return None
+
+    async def _handle_error(self, code: str, message: str) -> None:
+        self.consecutive_errors += 1
+        if self._on_events is not None:
+            await self._on_events(
+                [
+                    ServerEvent(
+                        type=ServerEventType.ERROR,
+                        payload={"code": code, "message": message},
+                    )
+                ]
+            )
+        if (
+            self.consecutive_errors > MAX_CONSECUTIVE_ERRORS
+            and self._on_fatal_error is not None
+        ):
+            await self._on_fatal_error()
+
+
+class SessionBridgeProcessor(FrameProcessor):
+    """Synchronizes Pipecat speaking/interruption frames with VoiceSessionManager."""
+
+    def __init__(self, session: VoiceSessionManager) -> None:
+        super().__init__()
+        self._session = session
+
+    async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
+        await super().process_frame(frame, direction)
+
+        if isinstance(frame, BotStartedSpeakingFrame):
+            await self._emit_bot_started()
+        elif isinstance(frame, (UserStartedSpeakingFrame, InterruptionFrame)):
+            await self._emit_barge_in_if_speaking()
+        elif isinstance(frame, BotStoppedSpeakingFrame):
+            await self._emit_bot_stopped()
+
+        await self.push_frame(frame, direction)
+
+    async def _emit_bot_started(self) -> None:
+        if self._session.state == SessionState.LISTENING:
+            self._session.handle_client_event(
+                ClientEvent(type=ClientEventType.END_OF_UTTERANCE)
+            )
+        if self._session.state == SessionState.THINKING:
+            events = self._session.start_speaking()
+            await self._push_events(events)
+
+    async def _emit_barge_in_if_speaking(self) -> None:
+        if self._session.state != SessionState.SPEAKING:
+            return
+        events = self._session.handle_client_event(
+            ClientEvent(type=ClientEventType.BARGE_IN)
+        )
+        await self._push_events(events)
+
+    async def _emit_bot_stopped(self) -> None:
+        if self._session.state != SessionState.SPEAKING:
+            return
+        events = self._session.finish_speaking()
+        events.append(
+            ServerEvent(
+                type=ServerEventType.PLAY_CUE,
+                payload={"cue": AudioCue.DONE},
+            )
+        )
+        await self._push_events(events)
+
+    async def _push_events(self, events: list[ServerEvent]) -> None:
+        for event in events:
+            await self.push_frame(
+                OutputTransportMessageUrgentFrame(message=event.model_dump(mode="json")),
+                FrameDirection.DOWNSTREAM,
+            )
+
+
+class VoicePipelineFactory:
+    """Builds and controls Pipecat voice pipelines for /ws/voice sessions."""
+
+    def __init__(
+        self,
+        config: AppConfig,
+        stt_factory: SttFactory | None = None,
+        llm_factory: LlmFactory | None = None,
+        tts_factory: TtsFactory | None = None,
+        allow_interruptions: bool = True,
+    ) -> None:
+        self.config = config
+        self.allow_interruptions = allow_interruptions
+        self._stt_factory = stt_factory or self._default_stt_factory
+        self._llm_factory = llm_factory or self._default_llm_factory
+        self._tts_factory = tts_factory or self._default_tts_factory
+        self._active_task: PipelineTask | None = None
+        self._active_session: VoiceSessionManager | None = None
+
+    def has_credentials(self) -> bool:
+        """Return True if STT, LLM, and TTS API keys are present in environment."""
+        required_vars = (
+            self.config.stt.api_key_env,
+            self.config.llm.api_key_env,
+            self.config.tts.api_key_env,
+        )
+        return all(bool(os.getenv(var)) for var in required_vars)
+
+    def build_task(
+        self, ws: WebSocket, session: VoiceSessionManager
+    ) -> PipelineTask:
+        """Assemble the Pipecat PipelineTask for one WebSocket voice connection."""
+        async def emit_events(events: list[ServerEvent]) -> None:
+            for evt in events:
+                await ws.send_text(evt.model_dump_json())
+
+        async def close_on_errors() -> None:
+            await ws.close(code=1008)
+
+        serializer = VoiceAppFrameSerializer(
+            session=session,
+            on_events=emit_events,
+            on_fatal_error=close_on_errors,
+        )
+        transport = FastAPIWebsocketTransport(
+            websocket=ws,
+            params=FastAPIWebsocketParams(
+                audio_in_enabled=True,
+                audio_in_sample_rate=SAMPLE_RATE,
+                audio_in_channels=CHANNELS,
+                audio_out_enabled=True,
+                audio_out_sample_rate=SAMPLE_RATE,
+                audio_out_channels=CHANNELS,
+                fixed_audio_packet_size=FRAME_BYTES,
+                add_wav_header=False,
+                serializer=serializer,
+            ),
+        )
+
+        stt = self._stt_factory(self.config)
+        llm = self._llm_factory(self.config)
+        profile = self.config.get_voice(session.voice_id)
+        tts = self._tts_factory(self.config, profile.provider_voice_id)
+
+        vad = SileroVADAnalyzer(params=VADParams(stop_secs=0.6))
+        context = LLMContext(
+            messages=[
+                {
+                    "role": "system",
+                    "content": (
+                        "You are a concise, helpful hands-free voice assistant. "
+                        "Keep responses natural and brief for spoken audio."
+                    ),
+                }
+            ]
+        )
+        aggregator = LLMContextAggregatorPair(
+            context,
+            user_params=LLMUserAggregatorParams(vad_analyzer=vad),
+        )
+        bridge = SessionBridgeProcessor(session=session)
+
+        pipeline = Pipeline(
+            [
+                transport.input(),
+                stt,
+                aggregator.user(),
+                llm,
+                tts,
+                bridge,
+                transport.output(),
+                aggregator.assistant(),
+            ]
+        )
+        task = PipelineTask(
+            pipeline,
+            params=PipelineParams(
+                audio_in_sample_rate=SAMPLE_RATE,
+                audio_out_sample_rate=SAMPLE_RATE,
+            ),
+        )
+        self._active_task = task
+        self._active_session = session
+        return task
+
+    async def switch_voice(self, voice_id: str) -> None:
+        """Update the active session and TTS processor voice at runtime."""
+        profile = self.config.get_voice(voice_id)
+        if self._active_session is not None:
+            self._active_session.voice_id = profile.id
+        if self._active_task is not None:
+            await self._active_task.queue_frame(
+                TTSUpdateSettingsFrame(settings={"voice": profile.provider_voice_id})
+            )
+
+    @staticmethod
+    def _default_stt_factory(config: AppConfig) -> FrameProcessor:
+        return DeepgramSTTService(
+            api_key=os.getenv(config.stt.api_key_env, ""),
+            sample_rate=config.stt.sample_rate,
+            live_options=LiveOptions(
+                model=config.stt.model,
+                language=config.stt.language,
+                encoding="linear16",
+                sample_rate=config.stt.sample_rate,
+                channels=CHANNELS,
+            ),
+        )
+
+    @staticmethod
+    def _default_llm_factory(config: AppConfig) -> FrameProcessor:
+        return OpenAILLMService(
+            api_key=os.getenv(config.llm.api_key_env, ""),
+            base_url=config.llm.base_url,
+            model=config.llm.model,
+        )
+
+    @staticmethod
+    def _default_tts_factory(
+        config: AppConfig, provider_voice_id: str
+    ) -> FrameProcessor:
+        return CartesiaTTSService(
+            api_key=os.getenv(config.tts.api_key_env, ""),
+            voice_id=provider_voice_id,
+            model=config.tts.model,
+            sample_rate=SAMPLE_RATE,
+            encoding="pcm_s16le",
+            container="raw",
+        )

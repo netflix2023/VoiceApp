@@ -2,10 +2,13 @@ import json
 from pathlib import Path
 from typing import Any
 
+from dotenv import load_dotenv
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from pipecat.pipeline.runner import PipelineRunner
 from pydantic import ValidationError
 
 from config.loader import AppConfig, load_config
+from voice.pipeline import MAX_CONSECUTIVE_ERRORS, VoicePipelineFactory
 from voice.protocol import (
     FRAME_BYTES,
     SAMPLE_RATE,
@@ -18,11 +21,24 @@ from voice.session import VoiceSessionManager
 DEFAULT_CONFIG_PATH = Path(__file__).resolve().parent.parent / "config" / "models.yaml"
 
 
-def create_app(config: AppConfig | None = None) -> FastAPI:
+def create_app(
+    config: AppConfig | None = None,
+    pipeline_factory: VoicePipelineFactory | None = None,
+) -> FastAPI:
     """Create and configure the Phase 2 FastAPI voice server application."""
+    load_dotenv()
     app_config = config or load_config(DEFAULT_CONFIG_PATH)
+    factory = pipeline_factory
+    use_pipeline = pipeline_factory is not None
+    if factory is None:
+        default_factory = VoicePipelineFactory(app_config)
+        if default_factory.has_credentials():
+            factory = default_factory
+            use_pipeline = True
+
     app = FastAPI(title="VoiceApp Brain", version="0.1.0")
     app.state.config = app_config
+    app.state.pipeline_factory = factory
     app.state.active_session = None
 
     @app.get("/health")
@@ -32,6 +48,7 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
             "sample_rate": SAMPLE_RATE,
             "frame_bytes": FRAME_BYTES,
             "default_voice": app_config.tts.default_voice,
+            "pipeline_enabled": use_pipeline,
         }
 
     @app.websocket("/ws/voice")
@@ -41,17 +58,12 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
         app.state.active_session = session
 
         try:
-            while True:
-                message = await websocket.receive()
-                if message.get("type") == "websocket.disconnect":
-                    break
-
-                if "text" in message and message["text"] is not None:
-                    outgoing = _handle_text_message(session, message["text"])
-                    await _send_events(websocket, outgoing)
-                elif "bytes" in message and message["bytes"] is not None:
-                    outgoing = _handle_binary_message(session, message["bytes"])
-                    await _send_events(websocket, outgoing)
+            if use_pipeline and factory is not None:
+                task = factory.build_task(websocket, session)
+                runner = PipelineRunner(handle_sigint=False)
+                await runner.run(task)
+            else:
+                await _run_state_loop(websocket, session)
         except WebSocketDisconnect:
             pass
         finally:
@@ -61,34 +73,63 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
     return app
 
 
+async def _run_state_loop(
+    websocket: WebSocket, session: VoiceSessionManager
+) -> None:
+    consecutive_errors = 0
+    while True:
+        message = await websocket.receive()
+        if message.get("type") == "websocket.disconnect":
+            break
+
+        if "text" in message and message["text"] is not None:
+            outgoing, ok = _handle_text_message(session, message["text"])
+        elif "bytes" in message and message["bytes"] is not None:
+            outgoing, ok = _handle_binary_message(session, message["bytes"])
+        else:
+            continue
+
+        consecutive_errors = 0 if ok else consecutive_errors + 1
+        await _send_events(websocket, outgoing)
+        if consecutive_errors > MAX_CONSECUTIVE_ERRORS:
+            await websocket.close(code=1008)
+            break
+
+
 def _handle_text_message(
     session: VoiceSessionManager, raw_text: str
-) -> list[ServerEvent]:
+) -> tuple[list[ServerEvent], bool]:
     try:
         payload = json.loads(raw_text)
         event = ClientEvent.model_validate(payload)
-        return session.handle_client_event(event)
+        return session.handle_client_event(event), True
     except (json.JSONDecodeError, ValidationError, ValueError) as exc:
-        return [
-            ServerEvent(
-                type=ServerEventType.ERROR,
-                payload={"code": "INVALID_EVENT", "message": str(exc)},
-            )
-        ]
+        return (
+            [
+                ServerEvent(
+                    type=ServerEventType.ERROR,
+                    payload={"code": "INVALID_EVENT", "message": str(exc)},
+                )
+            ],
+            False,
+        )
 
 
 def _handle_binary_message(
     session: VoiceSessionManager, data: bytes
-) -> list[ServerEvent]:
+) -> tuple[list[ServerEvent], bool]:
     try:
-        return session.handle_audio_frame(data)
+        return session.handle_audio_frame(data), True
     except ValueError as exc:
-        return [
-            ServerEvent(
-                type=ServerEventType.ERROR,
-                payload={"code": "INVALID_AUDIO_FRAME", "message": str(exc)},
-            )
-        ]
+        return (
+            [
+                ServerEvent(
+                    type=ServerEventType.ERROR,
+                    payload={"code": "INVALID_AUDIO_FRAME", "message": str(exc)},
+                )
+            ],
+            False,
+        )
 
 
 async def _send_events(websocket: WebSocket, events: list[ServerEvent]) -> None:
