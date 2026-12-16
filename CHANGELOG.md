@@ -1,6 +1,9 @@
 # Changelog
 
 ## 2026-12-16
+- **Live Modal Redeploy & GitHub Actions Auto-Deploy (`master` / `main`):**
+  - Guarded `fastapi.FastAPI` import under `TYPE_CHECKING` in `python-server/modal_app.py` so `modal deploy modal_app.py` succeeds cleanly with only `modal` installed (`uv tool run modal deploy modal_app.py` deployed live to `https://neftalibautista1415--voiceapp-server-web.us-east.modal.run` in `1.929s`).
+  - Added `.github/workflows/deploy-modal.yml` (`push` on `main`/`master` matching `python-server/**` + manual `workflow_dispatch`) and documented required GitHub Secrets (`MODAL_TOKEN_ID`, `MODAL_TOKEN_SECRET`) in `python-server/README.md`.
 - **Phase 1–2 Bridge ADB Install & Pre-Deploy Sync (`feat/phase1-2-voice-bridge` → `master`/`main`):**
   - Connected Galaxy S25 (`SM-S731U`) over Wireless ADB (`192.168.1.115:35427`) and installed `app-debug.apk` (`adb install -r` → `Success`).
   - Verified `uv tool run modal --version` (`1.7.0`) works without creating `.venv`, confirmed Modal auth token is missing on this Chromebook (`Error: Token missing`), documented Wireless ADB port-rotation / `adb tcpip 5555` auto-connect workflow in `ERROR_LOG.md`, and saved default `VOICEAPP_SERVER_URL` in gitignored `android-client/local.properties`.

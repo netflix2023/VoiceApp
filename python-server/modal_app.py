@@ -1,7 +1,10 @@
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import modal
-from fastapi import FastAPI
+
+if TYPE_CHECKING:
+    from fastapi import FastAPI
 
 ROOT_DIR = Path(__file__).resolve().parent
 
@@ -48,7 +51,7 @@ image = (
 )
 @modal.concurrent(max_inputs=10)
 @modal.asgi_app()
-def web() -> FastAPI:
+def web() -> "FastAPI":
     from voice.server import create_app
 
     return create_app()

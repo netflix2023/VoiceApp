@@ -82,3 +82,10 @@ Set `VOICEAPP_TOKEN` in `.env`, then bind Uvicorn to your Tailscale IP:
 ```
 
 Connect the Phase 1 Android client to `ws://<TAILSCALE_IP>:8000/ws/voice` with `Authorization: Bearer <VOICEAPP_TOKEN>` (or `?token=<VOICEAPP_TOKEN>`).
+
+## 5. Auto-Deploy via GitHub Actions
+
+Pushes to `main` or `master` affecting `python-server/**` (or manual runs from the **Actions** tab via `workflow_dispatch`) run [`.github/workflows/deploy-modal.yml`](../.github/workflows/deploy-modal.yml). Configure these two repository secrets in **Settings → Secrets and variables → Actions**:
+
+- `MODAL_TOKEN_ID`
+- `MODAL_TOKEN_SECRET`
